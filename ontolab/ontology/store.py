@@ -496,6 +496,31 @@ class OntologyStore:
         self.db.execute("UPDATE kg_node SET properties = ? WHERE node_id = ?", [dumps(merged), node_id])
         return self.get_object(node_id)
 
+    def replace_node(self, node_id: str, name: str, definition: str, properties: dict, synonyms: list[str] | None = None) -> dict:
+        """Overwrite an existing object's name, definition and properties (not merged). Schema-checked."""
+        node = self.get_object(node_id)
+        self._check_properties(f"{node['node_type']} {node_id}", properties, self._require_type(node["node_type"])["properties"])
+        self.db.execute("UPDATE kg_node SET canonical_name = ?, definition = ?, properties = ?, synonyms = ? WHERE node_id = ?",
+                        [name, definition, dumps(properties), dumps(node["synonyms"] if synonyms is None else synonyms), node_id])
+        return self.get_object(node_id)
+
+    def remove_edges(self, relationship_type: str, source_id: str | None = None, target_id: str | None = None) -> None:
+        """Delete relationships of one type from and/or to an object. At least one end must be given."""
+        if source_id is None and target_id is None:
+            raise OntologyAccessError("invalid_request", "remove_edges needs a source or a target.")
+        clauses, params = ["relationship_type = ?"], [relationship_type]
+        for column, value in (("source_node_id", source_id), ("target_node_id", target_id)):
+            if value is not None:
+                clauses.append(f"{column} = ?")
+                params.append(value)
+        self.db.execute(f"DELETE FROM kg_edge WHERE {' AND '.join(clauses)}", params)
+
+    def remove_node(self, node_id: str) -> None:
+        """Delete an object and every relationship that touches it."""
+        self.get_object(node_id)
+        self.db.execute("DELETE FROM kg_edge WHERE source_node_id = ? OR target_node_id = ?", [node_id, node_id])
+        self.db.execute("DELETE FROM kg_node WHERE node_id = ?", [node_id])
+
     # --------------------------------------------------------------- helpers
 
     def hierarchy(self, object_id: str) -> dict:

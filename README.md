@@ -41,7 +41,7 @@ python3 -m venv .venv
 Open **http://localhost:8600**. API documentation is at http://localhost:8600/docs.
 
 ```bash
-.venv/bin/python -m pytest -q                                   # 91 tests, about 9 seconds
+.venv/bin/python -m pytest -q                                   # 101 tests, about 13 seconds
 .venv/bin/python -m ontolab.cli coverage                        # tool coverage, no model needed
 .venv/bin/python -m ontolab.cli ask "What should the agent do after a power reset fails?" --config B
 .venv/bin/python -m ontolab.cli evaluate --split test --repeats 3
@@ -80,6 +80,8 @@ ontolab/api        FastAPI service
   ├─ tools/        tool registry + domain, generic, semantic and retrieval tools     ← Layer 4
   ├─ graphrag/     flattened profiles, hybrid retrieval, terminology mappings
   ├─ troubleshooting/  case engine, tools and agent for the diagram-based ontology
+  ├─ harness/       the same agent loop run by the OpenAI Agents SDK
+  ├─ workflow/      generic engine and tools for business workflows stored in an ontology
   ├─ ontology/     definition format, ingestion, SQL graph store, rule evaluation    ← Layer 3
   ├─ semantic/     governed semantic view compiled to SQL                            ← Layer 2
   └─ sample/       the laptop-support ontology and synthetic operational data        ← Layer 1
@@ -233,6 +235,11 @@ SupportCase ─ SELECTED_SOLUTION ─▶ Solution            Symptom ─ RESOLVE
   It may skip a step the conversation has made unnecessary, but must give the reason. Code refuses a
   check result while any step has neither a reply nor a skip reason. Replies are kept on the
   `CheckResult` as `step_feedback`, in the order the steps were taken.
+- **Two harnesses can run the conversation.** The built-in runtime (`ontolab/agents/runtime.py`) or
+  the OpenAI Agents SDK (`ontolab/harness/agents_sdk.py`), chosen per case in the interface, with
+  `harness` in the API, or by default with `ONTOLAB_HARNESS`. The SDK runs the loop, the memory and
+  the model client; the tools, and so every rule the case engine enforces, are the same under both.
+  The SDK harness takes any tool registry, which is how an ontology is connected to it.
 - **Warranty gates repairs.** Symptoms that can end in a repair or a shipped part also carry an
   *entitlement* checklist. Remote fixes need no cover; a depot repair or part needs the warranty
   recorded as valid; the same finding with an expired warranty leads to a paid repair quote. Physical
@@ -306,7 +313,7 @@ the dashboard makes every trace inspectable.
 
 ## The web interface
 
-Six sections, plus experiment controls in a collapsible sidebar. The sidebar controls apply to the benchmark
+Eight sections, plus experiment controls in a collapsible sidebar. The sidebar controls apply to the benchmark
 sections; the Explorer can show either ontology.
 
 - **Ontology Explorer**: either ontology at three levels. *Model*: a box-and-arrow diagram of object
@@ -321,6 +328,14 @@ sections; the Explorer can show either ontology.
 - **Troubleshooting**: play the customer; the agent works the case on the diagram-based ontology while
   the case record (candidates, check results, assessment history, solution, evidence graph) fills in
   beside the conversation. Stored cases, including the three examples, can be opened and read.
+- **Workflow**: business workflows stored as data in a third ontology
+  (`data/ontology/workflow_intake.yaml`). *Build*: draw a workflow on a canvas, adding, dragging,
+  connecting and deleting step nodes, and click a step to attach the ontology its answer is matched
+  against. *Run*: the agent leads a customer through it, and each answer is validated, looked up and
+  recorded in the ontology by a generic engine (`ontolab/workflow/`). See `logic/workflow-as-data.md`.
+- **Test Chat**: a free conversation for testing the agent workflow, memory and harness. Choose who
+  runs the loop (built-in runtime or OpenAI Agents SDK), a tool set, the memory setting and the
+  instructions; then see what the agent did each turn and exactly what it remembers. Opens no case.
 - **Coverage Explorer**: what each configuration can reach, direct versus multi-call, per task
   with reasons; disable a tool and coverage updates at once.
 - **Evaluation Dashboard**: run the benchmark, then coverage versus tool-calling accuracy, success
@@ -375,9 +390,13 @@ web/                the JavaScript interface
 data/
   ontology/laptop_support.yaml     sample ontology (generated; synthetic)
   ontology/troubleshooting_ideal.yaml   diagram-based troubleshooting ontology with example cases
+  ontology/workflow_intake.yaml    business workflows as data, with their reference objects
+  workflows/saved_workflows.json   workflows drawn in the builder (created on first save)
   semantic_view.yaml               semantic layer definition
   terminology_mappings.yaml        curated mappings for agent E
   benchmark/questions.yaml         46 benchmark tasks with expected results
+docs/               project records, one file per day (docs/YYYY-MM-DD.md)
+logic/              explanations of how things work, one file per topic
 tests/              unit and end-to-end tests (pytest)
 runs/               created at run time: database, evaluation results (git-ignored)
 ```

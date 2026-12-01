@@ -8,10 +8,11 @@ import { graphView, graphLegend, typeStyles } from './graph.js';
 const WORKSPACE = 'troubleshooting';
 const EXAMPLES = ['My computer screen is dead', "It won't start", 'It gets stuck on the Lenovo logo with the spinning circle',
   'Everything takes ages to open', "There's a problem with my battery, it keeps running out of power", 'Is my laptop still under warranty?'];
-const view = { conversationId: null, caseId: null, turns: [], busy: false, draft: '', device: '', browsing: null, meta: null, error: null };
+const view = { conversationId: null, caseId: null, turns: [], busy: false, draft: '', device: '', harness: '', harnessUsed: null, browsing: null, meta: null, error: null };
 
 const VERDICT_TONE = { confirmed: 'good', supported: 'accent', candidate: 'neutral', ruled_out: 'bad' };
 const STATUS_TONE = { resolved: 'good', in_progress: 'accent', escalated: 'warn', confirmed: 'good', narrowed: 'accent', candidates: 'neutral', superseded: 'neutral' };
+const HARNESS_LABEL = { native: 'built-in runtime', agents_sdk: 'OpenAI Agents SDK' };
 const pretty = (text) => String(text).replaceAll('_', ' ');
 
 // The order the agent actually took the steps in, shown only when it differs from the written order.
@@ -105,9 +106,10 @@ export function renderTroubleshooting(root, ctx) {
     rerender();
     try {
       const body = { message: text, conversation_id: view.conversationId, device_id: view.conversationId ? null : (view.device || null) };
+      if (!view.conversationId && view.harness) body.harness = view.harness;
       if (experiment.llmProvider) { body.llm_provider = experiment.llmProvider; if (experiment.llmModel) body.llm_model = experiment.llmModel; }
       const data = await apiPost('/troubleshooting/chat', body);
-      view.conversationId = data.conversation_id; view.caseId = data.case_id;
+      view.conversationId = data.conversation_id; view.caseId = data.case_id; view.harnessUsed = data.harness;
       data.trace.subgraph.workspace = WORKSPACE;
       turn.trace = data.trace; turn.caseState = data.case;
       view.meta.cases = (await apiGet('/troubleshooting/cases')).cases;
@@ -117,7 +119,7 @@ export function renderTroubleshooting(root, ctx) {
     view.busy = false;
     rerender();
   }
-  const newCase = () => { Object.assign(view, { conversationId: null, caseId: null, turns: [], draft: '', browsing: null, error: null }); rerender(); };
+  const newCase = () => { Object.assign(view, { conversationId: null, caseId: null, harnessUsed: null, turns: [], draft: '', browsing: null, error: null }); rerender(); };
 
   const input = h('textarea', { rows: 2, disabled: view.busy, placeholder: started ? 'Reply as the customer…' : 'Describe the problem the way a customer would…',
     oninput: (e) => { view.draft = e.target.value; sendButton.disabled = view.busy || !view.draft.trim(); },
@@ -133,9 +135,12 @@ export function renderTroubleshooting(root, ctx) {
   queueMicrotask(() => { chat.scrollTop = chat.scrollHeight; });
 
   const conversation = h('div', { class: 'card' },
-    h('h2', {}, started ? `Conversation · ${view.caseId || 'opening case…'}` : 'New case'),
+    h('h2', {}, started ? `Conversation · ${view.caseId || 'opening case…'}` : 'New case',
+      started && view.harnessUsed ? h('span', { class: 'small muted' }, `  run by ${HARNESS_LABEL[view.harnessUsed]}`) : null),
     !started ? h('div', {},
-      h('div', { class: 'controls' }, field('Device (optional)', select([{ value: '', label: 'not specified' }, ...meta.devices.map((d) => ({ value: d.device_id, label: d.name }))], view.device, (v) => { view.device = v; }))),
+      h('div', { class: 'controls' }, field('Device (optional)', select([{ value: '', label: 'not specified' }, ...meta.devices.map((d) => ({ value: d.device_id, label: d.name }))], view.device, (v) => { view.device = v; })),
+        field('Agent loop run by', select(meta.status.harness.available.map((x) => ({ value: x, label: HARNESS_LABEL[x] + (x === meta.status.harness.default ? ' (default)' : '') })),
+          view.harness || meta.status.harness.default, (v) => { view.harness = v; }))),
       h('h3', {}, 'Try a customer opening'),
       h('div', { class: 'chips', style: { marginBottom: '10px' } }, EXAMPLES.map((text) => h('button', { class: 'chip', onclick: () => send(text) }, text)))) : chat,
     view.error ? banner('bad', view.error) : null,

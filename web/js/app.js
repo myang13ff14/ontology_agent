@@ -2,17 +2,22 @@
 
 import { apiGet, apiPost, h, select, field, experiment, setExperiment, onExperimentChange, banner, ApiError, fill } from './core.js';
 import { renderTroubleshooting } from './troubleshooting.js';
+import { renderSandbox } from './sandbox.js';
+import { renderWorkflow } from './workflow.js';
 import { renderExplorer } from './explorer.js';
 import { renderRegistry } from './registry.js';
 import { renderPlayground } from './playground.js';
 import { renderCoverage } from './coverage.js';
 import { renderDashboard } from './dashboard.js';
 
+// Two groups: the proof of concept itself, then the benchmark lab. The fourth entry marks where a group starts.
 const SECTIONS = [
   ['explorer', 'Ontology Explorer', renderExplorer],
-  ['registry', 'Tool Registry', renderRegistry],
-  ['playground', 'Agent Playground', renderPlayground],
+  ['workflow', 'Workflow', renderWorkflow],
   ['troubleshooting', 'Troubleshooting', renderTroubleshooting],
+  ['sandbox', 'Test Chat', renderSandbox],
+  ['registry', 'Tool Registry', renderRegistry, 'Benchmark lab'],
+  ['playground', 'Agent Playground', renderPlayground],
   ['coverage', 'Coverage Explorer', renderCoverage],
   ['dashboard', 'Evaluation Dashboard', renderDashboard],
 ];
@@ -33,8 +38,9 @@ function current() {
 
 function renderTabs() {
   const [active] = current();
-  fill(document.getElementById('tabs'), ...SECTIONS.map(([key, label]) =>
-    h('button', { role: 'tab', 'aria-selected': String(key === active), onclick: () => { location.hash = key; } }, label)));
+  fill(document.getElementById('tabs'), ...SECTIONS.flatMap(([key, label, , group]) => [
+    group ? h('span', { class: 'tab-divider', title: group }) : null,
+    h('button', { role: 'tab', 'aria-selected': String(key === active), title: group ? `${group}: ${label}` : null, onclick: () => { location.hash = key; } }, label)]));
   const { ontology, llm } = ctx.status;
   document.getElementById('toolbar-status').textContent = `${ontology.name} v${ontology.version} · ${llm.provider}/${llm.model}`;
 }

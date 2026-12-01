@@ -5,7 +5,7 @@ import { graphView, graphLegend, typeStyles } from './graph.js';
 import { tableBrowser } from './data.js';
 
 const view = { workspace: 'benchmark', level: 'model', typeInspect: null, types: null, relationships: new Set(), focus: '', depth: 1, inspect: null };
-const WORKSPACES = [{ value: 'benchmark', label: 'Laptop support (benchmark)' }, { value: 'troubleshooting', label: 'Troubleshooting (diagram-based)' }];
+const WORKSPACES = [{ value: 'benchmark', label: 'Laptop support (benchmark)' }, { value: 'troubleshooting', label: 'Troubleshooting (diagram-based)' }, { value: 'workflow', label: 'Workflows (as data)' }];
 
 export function renderExplorer(root, ctx, loaded) {
   // #explorer?ontology=troubleshooting opens straight on that ontology.

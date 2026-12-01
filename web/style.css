@@ -255,3 +255,46 @@ progress { width: 100%; accent-color: var(--accent); }
 
 .check-result { padding: 8px 0; border-bottom: 1px solid var(--separator); }
 .check-result:last-child { border-bottom: 0; }
+.turn-note { align-self: flex-start; margin: -4px 0 4px 6px; }
+.stack > .card + .card { margin-top: 14px; }
+
+/* ---- workflow builder: a canvas of step nodes joined by arrows ---- */
+.banner.good { --tone: var(--good); }
+.btn.danger { color: var(--critical); }
+.wf-mode { display: inline-flex; margin-bottom: 12px; }
+.wf-builder { display: grid; grid-template-columns: minmax(0, 1fr) 360px; gap: 14px; align-items: start; }
+@media (max-width: 1100px) { .wf-builder { grid-template-columns: minmax(0, 1fr); } }
+.wf-canvas { height: 520px; overflow: auto; border-radius: 12px; border: 1px solid var(--separator); outline: 0;
+  background-color: var(--plane); background-image: radial-gradient(var(--separator) 1px, transparent 1px); background-size: 20px 20px; }
+.wf-canvas:focus { border-color: color-mix(in srgb, var(--accent) 55%, transparent); }
+.wf-surface { position: relative; }
+.wf-wires { position: absolute; left: 0; top: 0; pointer-events: none; }
+.wf-wire { pointer-events: stroke; cursor: pointer; }
+.wf-wire .line { fill: none; stroke: var(--secondary); stroke-width: 1.6; }
+.wf-wire .hit { fill: none; stroke: transparent; stroke-width: 14; pointer-events: stroke; }
+.wf-wire text { font-size: 11px; fill: var(--secondary); paint-order: stroke; stroke: var(--plane); stroke-width: 4px; pointer-events: none; }
+.wf-wire.chosen .line { stroke: var(--accent); stroke-width: 2.4; }
+.wf-wire.bad .line { stroke: var(--critical); }
+.wf-head { fill: var(--secondary); }
+.wf-ghost { fill: none; stroke: var(--accent); stroke-width: 2; stroke-dasharray: 5 4; }
+.wf-node { position: absolute; box-sizing: border-box; padding: 8px 12px; border-radius: 10px; background: var(--window); border: 1px solid var(--separator);
+  box-shadow: 0 1px 3px rgba(0, 0, 0, 0.12); cursor: grab; user-select: none; display: flex; flex-direction: column; gap: 2px; }
+.wf-node:active { cursor: grabbing; }
+.wf-node.chosen { border-color: var(--accent); box-shadow: 0 0 0 3px color-mix(in srgb, var(--accent) 25%, transparent); }
+.wf-node.bad { border-color: var(--critical); }
+.wf-node .title { font-weight: 600; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wf-node .tag { margin-left: 6px; padding: 0 6px; border-radius: 999px; font-size: 10px; font-weight: 600; background: color-mix(in srgb, var(--good) 22%, transparent); }
+.wf-node .sub, .wf-node .onto { font-size: 11px; color: var(--secondary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wf-node .onto.on { color: var(--accent); font-weight: 600; }
+.wf-handle { position: absolute; right: -8px; top: calc(50% - 8px); width: 14px; height: 14px; border-radius: 50%; background: var(--accent);
+  border: 2px solid var(--window); cursor: crosshair; }
+.wf-handle:hover { transform: scale(1.25); }
+.wf-empty { position: absolute; left: 40px; top: 40px; }
+.wf-panel { display: flex; flex-direction: column; gap: 10px; max-height: 520px; overflow-y: auto; }
+.wf-panel input[type="text"], .wf-panel select { width: 100%; }
+.wf-panel .controls { margin-bottom: 0; } .wf-panel .controls > .field { flex: 1 1 140px; }
+.wf-onto-box { display: flex; flex-direction: column; gap: 8px; padding: 10px; border-radius: 10px; background: color-mix(in srgb, var(--accent) 7%, transparent);
+  border: 1px solid color-mix(in srgb, var(--accent) 30%, transparent); }
+.wf-onto-box h3 { margin: 0; }
+li.clickable { cursor: pointer; text-decoration: underline dotted; }
+.tab-divider { width: 1px; align-self: stretch; margin: 4px 6px; background: var(--separator); }
