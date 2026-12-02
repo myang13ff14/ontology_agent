@@ -1,0 +1,4 @@
+{
+ "note": "Workflows drawn in the lab's workflow builder. A workflow here replaces the shipped one with the same id (data/workflows/shipped_workflows.yaml). Synthetic and illustrative.",
+ "workflows": {}
+}

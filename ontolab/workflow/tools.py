@@ -1,5 +1,6 @@
-"""The agent's tools for any workflow stored in the ontology. They are the same three
-tools whatever the workflow is: the workflow itself is data."""
+"""The agent's tools for any business workflow. They are the same three tools whatever
+the workflow is: the workflow is data in the workflow store, and its steps look
+answers up in the ontology."""
 
 from __future__ import annotations
 
@@ -21,12 +22,18 @@ class SubmitArgs(BaseModel):
     said: str = Field(description="What the customer actually said, as close to verbatim as possible.")
 
 
+class StartTroubleshootingArgs(BaseModel):
+    run_id: str
+    step_id: str = Field(description="The troubleshoot step in ask_now.")
+    description: str = Field(description="The customer's own description of the problem, as close to their words as possible.")
+
+
 class AbandonArgs(BaseModel):
     run_id: str
     reason: str = Field(description="Why the workflow cannot be completed.")
 
 
-TOOL_NAMES = ("get_workflow_state", "submit_step", "abandon_workflow")
+TOOL_NAMES = ("get_workflow_state", "submit_step", "start_troubleshooting", "abandon_workflow")
 
 
 def register_workflow_tools(registry: ToolRegistry, engine: WorkflowEngine) -> None:
@@ -44,6 +51,11 @@ def register_workflow_tools(registry: ToolRegistry, engine: WorkflowEngine) -> N
                  "for asking again. To correct an earlier answer, submit that step again.",
                  SubmitArgs, _out(recorded={"type": "object"}, ask_now={"type": "array"}, all_steps_done={"type": "boolean"}),
                  lambda a: engine.submit_step(a.run_id, a.step_id, a.value, a.said), write, "workflow"),
+        ToolSpec("start_troubleshooting",
+                 "Open a troubleshooting case for a troubleshoot step in ask_now, from the customer's description of the "
+                 "problem. Returns the case_id to pass to every troubleshooting tool. Calling it again returns the open case.",
+                 StartTroubleshootingArgs, _out(case_id={"type": "string"}, next={"type": "string"}),
+                 lambda a: engine.start_troubleshooting(a.run_id, a.step_id, a.description), write, "workflow"),
         ToolSpec("abandon_workflow",
                  "Stop the workflow when it cannot be completed: the customer refuses, cannot provide a required answer after "
                  "several tries, or wants something else. Returns what was collected.",

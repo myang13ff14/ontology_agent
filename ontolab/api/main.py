@@ -42,7 +42,7 @@ async def lifespan(app: FastAPI):
     if "workspace" not in troubleshooting.state:
         troubleshooting.install(build_workspace(state["services"].settings))
     if "workspace" not in workflow.state:
-        workflow.install(build_workflow_workspace(state["services"].settings))
+        workflow.install(build_workflow_workspace(state["services"].settings, troubleshooting=troubleshooting.ws()))
     if "toolsets" not in sandbox.state:
         sandbox.install(state["services"], troubleshooting.ws())
     yield

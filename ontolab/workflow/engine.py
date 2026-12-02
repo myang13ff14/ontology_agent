@@ -1,22 +1,18 @@
-"""A generic engine for business workflows stored as data in an ontology.
+"""A generic engine for business workflows.
 
-Nothing here knows what any particular workflow is about. A workflow is a graph
-read from the ontology:
+Nothing here knows what any particular workflow is about. A workflow is the business
+process: a graph of steps joined by arrows, kept in the workflow store. It is not part
+of the ontology. The ontology is the knowledge, and a step may attach to it.
 
-    Workflow --HAS_STEP {x, y}--> WorkflowStep {ask, collects, value_type, pattern, choices, lookup}
-    WorkflowStep --NEXT {condition}--> WorkflowStep
+    workflow:  steps {ask, collects, value_type, pattern, choices, binding}  and  arrows {condition}
+    run:       the answers recorded for one conversation, kept in the workflow store
+    ontology:  the objects an answer is matched against (for example Customer, RegisteredDevice)
 
-and a run of it is written back to the ontology:
-
-    WorkflowRun --RUN_OF--> Workflow
-    WorkflowRun --HAS_RECORD--> StepRecord --RECORD_OF--> WorkflowStep
-                                StepRecord --RESOLVED_TO--> the object the answer matched or created
-
-Each step interacts with the ontology in up to three ways:
-  * it is validated (value type, pattern, allowed choices);
-  * it is looked up: the answer is matched against objects of a type, and
-    properties of the match become facts of the run;
-  * it is recorded: a StepRecord is written, linked to the step and to the match.
+Each step does up to three things with the customer's answer:
+  * validates it (value type, pattern, allowed choices);
+  * looks it up in the ontology, if ontology is attached to the step: the answer is matched
+    against objects of the attached type, and properties of the match become facts of the run;
+  * records it in the run, with the id of the ontology object it matched.
 
 How the arrows are read:
   * a step with no incoming arrow is a starting step; several can be taken in any order;
@@ -33,14 +29,20 @@ from __future__ import annotations
 
 import re
 import threading
+from contextlib import contextmanager
 from datetime import datetime
 
 from ..errors import ToolError
 from ..ontology import rules
 from ..ontology.store import OntologyStore
 from ..text import contains_phrase, normalize
+from .store import WorkflowError, WorkflowStore
 
-WORKFLOW, STEP, RUN, RECORD = "Workflow", "WorkflowStep", "WorkflowRun", "StepRecord"
+# A troubleshoot step hands the conversation to the troubleshooting engine: a case is opened in the troubleshooting
+# ontology and worked check by check. The step is done when the case is closed, and it adds these facts.
+TROUBLESHOOT = "troubleshoot"
+TROUBLESHOOT_FACTS = ("fixed", "symptom", "solution")
+
 
 
 def topological_order(step_ids: list[str], arrows: list[dict]) -> list[str] | None:
@@ -68,77 +70,72 @@ def followed_arrows(arrows_out: list[dict], facts: dict) -> list[dict]:
     return conditional or [a for a in arrows_out if not a.get("condition")]
 
 
-class WorkflowError(ToolError):
-    pass
-
-
 def _now() -> str:
     return datetime.now().isoformat(timespec="seconds")
 
 
 class WorkflowEngine:
-    def __init__(self, store: OntologyStore):
-        self.store = store
+    def __init__(self, knowledge: OntologyStore, workflows: WorkflowStore, troubleshooting=None):
+        self.knowledge = knowledge              # the ontology: what answers are matched against
+        self.workflows = workflows              # the workflows and their runs
+        self.troubleshooting = troubleshooting  # the troubleshooting engine, for troubleshoot steps (optional)
         self._lock = threading.RLock()
+
+    @contextmanager
+    def exclusive(self):
+        """Hold off every run change while something else changes the stores (a reset).
+
+        Lock order, everywhere: engine, then workflow store, then database. A run change takes them in that
+        order (the database last, when it looks an answer up), so anything that needs more than one must too."""
+        with self._lock, self.workflows._lock:
+            yield
 
     # ------------------------------------------------------------ definitions
 
-    def _require(self, object_id: str, object_type: str) -> dict:
-        try:
-            node = self.store.get_object(object_id)
-        except ToolError:
-            raise WorkflowError(f"unknown_{object_type.lower()}", f"There is no {object_type} '{object_id}'.") from None
-        if node["node_type"] != object_type:
-            raise WorkflowError("wrong_object_type", f"'{object_id}' is a {node['node_type']}, not a {object_type}.")
-        return node
-
-    def _out(self, node_id: str, relationship: str) -> list[dict]:
-        return self.store.get_neighbors(node_id, relationship, "out", 200)["neighbors"]
-
-    def graph(self, workflow_id: str) -> dict:
-        """The workflow as drawn: its steps (in an order every arrow respects) and the arrows between them."""
-        links = sorted(self._out(workflow_id, "HAS_STEP"),
-                       key=lambda n: (n["edge_properties"].get("x", 0), n["edge_properties"].get("y", 0), n["node_id"]))
-        steps = {link["node_id"]: {"step_id": link["node_id"], "name": link["canonical_name"],
-                                   "x": link["edge_properties"].get("x", 0), "y": link["edge_properties"].get("y", 0),
-                                   "definition": self.store.get_object(link["node_id"])["definition"],
-                                   **self.store.get_object(link["node_id"])["properties"]} for link in links}
-        arrows = [{"from": step_id, "to": target["node_id"], "condition": target["edge_properties"].get("condition"), "edge_id": target["edge_id"]}
-                  for step_id in steps for target in self._out(step_id, "NEXT") if target["node_id"] in steps]
-        order = topological_order(list(steps), arrows)
+    def graph(self, workflow_id: str, definition: dict | None = None) -> dict:
+        """The workflow as drawn: its steps (in an order every arrow respects), its outcomes, and the arrows.
+        An arrow leaves a step and leads to a step or an outcome. `definition` reads a given revision
+        (the one a run started with) instead of the current one."""
+        definition = definition or self.workflows.get(workflow_id)
+        drawn = sorted(definition["steps"], key=lambda s: (s.get("x", 0), s.get("y", 0), s["step_id"]))
+        steps = {s["step_id"]: {**s, "lookup": s.get("binding")} for s in drawn}
+        outcomes = {o["outcome_id"]: o for o in definition.get("outcomes") or []}
+        arrows = [{"from": a["source"], "to": a["target"], "condition": a.get("condition")}
+                  for a in definition["arrows"] if a["source"] in steps and (a["target"] in steps or a["target"] in outcomes)]
+        order = topological_order(list(steps) + list(outcomes), arrows)
         if order is None:
             raise WorkflowError("bad_definition", f"Workflow {workflow_id} has arrows that form a loop.")
-        return {"steps": [steps[step_id] for step_id in order], "arrows": arrows}
+        return {"steps": [steps[node] for node in order if node in steps], "outcomes": list(outcomes.values()), "arrows": arrows}
 
     def list_workflows(self) -> dict:
-        workflows = self.store.all_nodes(WORKFLOW)
-        return {"workflows": [{"workflow_id": w["node_id"], "name": w["canonical_name"], "definition": w["definition"],
-                               "editable_in_builder": True, "from_file": w["source"] != "runtime",
-                               "steps": [{k: s[k] for k in ("step_id", "name", "collects")} for s in graph["steps"]],
-                               "arrows": [{k: a[k] for k in ("from", "to", "condition")} for a in graph["arrows"]]}
-                              for w in workflows for graph in [self.graph(w["node_id"])]],
-                "provenance": {"node_ids": [w["node_id"] for w in workflows], "edge_ids": []}}
+        return {"workflows": [{"workflow_id": w["workflow_id"], "name": w["name"], "definition": w.get("definition", ""),
+                               "editable_in_builder": True, "from_file": w["workflow_id"] in self.workflows.shipped_ids,
+                               "steps": [{"step_id": s["step_id"], "name": s["name"], "collects": s["collects"],
+                                          "attached_ontology": (s.get("binding") or {}).get("object_type")} for s in graph["steps"]],
+                               "outcomes": [{k: o.get(k) for k in ("outcome_id", "name", "kind")} for o in graph["outcomes"]],
+                               "arrows": graph["arrows"]}
+                              for w in self.workflows.definitions.values() for graph in [self.graph(w["workflow_id"])]],
+                "provenance": {"node_ids": [], "edge_ids": []}}
 
     # -------------------------------------------------------------- run state
 
-    def _records(self, run_id: str) -> list[dict]:
-        out = []
-        for item in self._out(run_id, "HAS_RECORD"):
-            node = self.store.get_object(item["node_id"])
-            step = self._out(item["node_id"], "RECORD_OF")[0]
-            resolved = self._out(item["node_id"], "RESOLVED_TO")
-            out.append({"record_id": node["node_id"], "step_id": step["node_id"], **node["properties"],
-                        "resolved_to": ({"object_id": resolved[0]["node_id"], "type": resolved[0]["node_type"],
-                                         "name": resolved[0]["canonical_name"]} if resolved else None),
-                        "_edges": [item["edge_id"], step["edge_id"]] + [r["edge_id"] for r in resolved]})
-        return sorted(out, key=lambda r: (r["recorded_at"], r["record_id"]))
-
     def state(self, run_id: str) -> dict:
         """Where the run stands: every step with its status, the facts so far, and what may be asked now."""
-        run = self._require(run_id, RUN)
-        workflow = self.store.get_object(self._out(run_id, "RUN_OF")[0]["node_id"])
-        graph = self.graph(workflow["node_id"])
-        records = self._records(run_id)
+        run = self.workflows.run(run_id)
+        # A run follows the workflow as it was when the run started. Editing the workflow affects later runs only.
+        workflow = run.get("definition") or self.workflows.get(run["workflow_id"])
+        graph = self.graph(run["workflow_id"], workflow)
+        records = sorted(run["records"], key=lambda r: (r["recorded_at"], r["record_id"]))
+        # Is each matched object still in the ontology? A changed ontology file can remove one.
+        # (A troubleshooting case lives in the troubleshooting ontology and is checked there.)
+        referenced = list(dict.fromkeys(r["resolved_to"]["object_id"] for r in records
+                                        if r.get("resolved_to") and not r["resolved_to"].get("ontology")))
+        present = {row["node_id"] for row in self.knowledge.db.query(
+            f"SELECT node_id FROM kg_node WHERE node_id IN ({', '.join('?' for _ in referenced)})", referenced)} if referenced else set()
+        present |= {r["resolved_to"]["object_id"] for r in records if r.get("resolved_to") and r["resolved_to"].get("ontology")
+                    and self._case_exists(r["resolved_to"]["object_id"])}
+        records = [{**r, "resolved_to": {**r["resolved_to"], "in_ontology": r["resolved_to"]["object_id"] in present}}
+                   if r.get("resolved_to") else r for r in records]
         current = {r["step_id"]: r for r in records if r["status"] == "current"}
 
         # Walk the steps in an order every arrow respects, so the facts a condition needs are known when it is read.
@@ -162,7 +159,8 @@ class WorkflowEngine:
                 status[step_id] = "later" if any(status[a["from"]] in ("pending", "later") for a in incoming) else "not_applicable"
             done = status[step_id] == "done"
             steps.append({"step_id": step_id, "position": position, "name": step["name"], "collects": step["collects"], "ask": step["ask"],
-                          "value_type": step["value_type"], "choices": step.get("choices"), "hint": step.get("hint"),
+                          "value_type": step["value_type"], "choices": step.get("choices") or None, "hint": step.get("hint"),
+                          "attached_ontology": (step.get("lookup") or {}).get("object_type"),
                           "reached_when": [{"after": next(s["name"] for s in graph["steps"] if s["step_id"] == a["from"]),
                                             "condition": a["condition"]} for a in incoming],
                           "status": status[step_id], "value": record["value"] if done else None, "said": record["said"] if done else None,
@@ -170,38 +168,68 @@ class WorkflowEngine:
 
         pending = [step for step in steps if step["status"] == "pending"]
         complete = not pending
-        open_run = run["properties"]["status"] == "in_progress"
-        strip = lambda item: {k: v for k, v in item.items() if not k.startswith("_")}  # noqa: E731
+        open_run = run["status"] == "in_progress"
+
+        # Outcomes: an outcome is reached when an arrow into it is followed. When every step is done, the run ends
+        # at the first outcome reached, in the order they are listed. A workflow with no outcomes simply completes.
+        outcomes = []
+        for node in graph["outcomes"]:
+            incoming = [a for a in graph["arrows"] if a["to"] == node["outcome_id"]]
+            outcome_status = ("reached" if node["outcome_id"] in reached else
+                              "later" if any(status[a["from"]] in ("pending", "later") for a in incoming) else "not_reached")
+            outcomes.append({"outcome_id": node["outcome_id"], "name": node["name"], "kind": node["kind"], "status": outcome_status,
+                             "reached_when": [{"after": next(s["name"] for s in graph["steps"] if s["step_id"] == a["from"]),
+                                               "condition": a["condition"]} for a in incoming]})
+        ending = next((node for node in graph["outcomes"] if node["outcome_id"] in reached), None) if complete else None
         return {
-            "run_id": run_id, "workflow_id": workflow["node_id"], "workflow": workflow["canonical_name"], **run["properties"],
-            "all_steps_done": complete, "facts": facts, "steps": steps,
-            "ask_now": [{k: step[k] for k in ("step_id", "name", "ask", "value_type", "choices", "hint")} for step in pending] if open_run else [],
-            "opening": workflow["properties"].get("opening") if not records else None,
-            "closing_guidance": workflow["properties"].get("closing") if complete else None,
-            "records": [strip(r) for r in records],
-            "provenance": {"node_ids": list(dict.fromkeys([run_id, workflow["node_id"]] + [s["step_id"] for s in steps]
-                                                          + [r["record_id"] for r in records]
-                                                          + [r["resolved_to"]["object_id"] for r in records if r["resolved_to"]])),
-                           "edge_ids": [e for r in records for e in r["_edges"]] + [a["edge_id"] for a in graph["arrows"]]},
+            "run_id": run_id, "workflow_id": run["workflow_id"], "workflow": workflow["name"],
+            **{k: v for k, v in run.items() if k not in ("run_id", "workflow_id", "records", "definition")},
+            "all_steps_done": complete, "facts": facts, "steps": steps, "outcomes": outcomes,
+            "outcome": {k: ending[k] for k in ("outcome_id", "name", "kind")} if ending else None,
+            "ask_now": [self._asking(run, step) for step in pending] if open_run else [],
+            "opening": workflow.get("opening") if not records else None,
+            "closing_guidance": ((ending or {}).get("closing") or workflow.get("closing")) if complete else None,
+            "records": records,
+            # Provenance lists ontology objects only: the knowledge this run touched.
+            "provenance": {"node_ids": [object_id for object_id in referenced if object_id in present],
+                           "edge_ids": []},
         }
 
+    def _asking(self, run: dict, step: dict) -> dict:
+        item = {k: step[k] for k in ("step_id", "name", "ask", "value_type", "choices", "hint")}
+        if step["value_type"] == TROUBLESHOOT:
+            case_id = (run.get("cases") or {}).get(step["step_id"])
+            item["case_id"] = case_id
+            item["how"] = ("Troubleshoot with the customer. " + (
+                f"Case {case_id} is open: keep working it with the troubleshooting tools." if case_id else
+                "Call start_troubleshooting with the customer's description of the problem; it opens a case.")
+                + " When the case is resolved, escalated, or has a solution selected, call submit_step with the case id.")
+        return item
+
+    def _case_exists(self, case_id: str) -> bool:
+        if not self.troubleshooting:
+            return False
+        try:
+            self.troubleshooting.case_state(case_id)
+            return True
+        except ToolError:
+            return False
+
     def list_runs(self) -> list[dict]:
-        runs = []
-        for run in self.store.all_nodes(RUN):
-            workflow = self._out(run["node_id"], "RUN_OF")[0]
-            runs.append({"run_id": run["node_id"], "workflow": workflow["canonical_name"], **run["properties"]})
-        return sorted(runs, key=lambda r: r.get("started_at") or "", reverse=True)
+        runs = [{"run_id": run_id, "workflow": (run.get("definition") or self.workflows.definitions.get(run["workflow_id"], {})).get("name", run["workflow_id"]),
+                 **{k: v for k, v in run.items() if k not in ("records", "definition")}} for run_id, run in self.workflows.runs.items()]
+        return sorted(runs, key=lambda r: (r.get("started_at") or "", r["run_id"]), reverse=True)
 
     # ----------------------------------------------------------------- writes
 
     def start_run(self, workflow_id: str, opened_with: str = "") -> dict:
-        with self._lock:
-            workflow = self._require(workflow_id, WORKFLOW)
-            number = 1 + max((int(r["node_id"].split("_")[1]) for r in self.store.all_nodes(RUN)), default=0)
+        with self._lock, self.workflows.changing_runs():
+            definition = self.workflows.snapshot(workflow_id)
+            number = 1 + max((int(run_id.split("_")[1]) for run_id in self.workflows.runs), default=0)
             run_id = f"RUN_{number:03d}"
-            self.store.add_node(run_id, RUN, f"Run {number:03d}: {workflow['canonical_name']}", "Started in the lab.",
-                                properties={"status": "in_progress", "opened_with": opened_with, "started_at": _now()})
-            self.store.add_edge(run_id, "RUN_OF", workflow_id)
+            self.workflows.runs[run_id] = {"run_id": run_id, "workflow_id": workflow_id, "status": "in_progress",
+                                           "opened_with": opened_with, "started_at": _now(), "records": [],
+                                           "definition": definition}
             return self.state(run_id)
 
     @staticmethod
@@ -234,7 +262,7 @@ class WorkflowEngine:
         spec = step.get("lookup")
         if not spec:
             return None, False, {}
-        candidates = self.store.all_nodes(spec["object_type"])
+        candidates = self.knowledge.all_nodes(spec["object_type"])
         names = lambda node: [node["canonical_name"]] + node["synonyms"]  # noqa: E731
         if spec["match"] == "exact":
             found = [n for n in candidates if str(n["properties"].get(spec["property"], "")).upper() == value.upper()]
@@ -255,71 +283,151 @@ class WorkflowEngine:
         if policy == "reject":
             raise WorkflowError("not_found", f"No {spec['object_type']} matches '{value}'.", hint=step.get("hint"))
         if policy == "create":
-            declared = {p["name"] for p in self.store.object_types()[spec["object_type"]]["properties"]}
+            declared = {p["name"] for p in self.knowledge.object_types()[spec["object_type"]]["properties"]}
             number = 1 + sum(1 for n in candidates if n["source"] == "runtime")
-            node = self.store.add_node(f"{spec['object_type'].upper()}_NEW_{number:03d}", spec["object_type"], value,
+            node = self.knowledge.add_node(f"{spec['object_type'].upper()}_NEW_{number:03d}", spec["object_type"], value,
                                        "Added during a workflow run.",
                                        properties={k: v for k, v in (spec.get("defaults") or {}).items() if k in declared})
             return node, True, facts
         return None, False, facts
 
     def submit_step(self, run_id: str, step_id: str, value: str, said: str) -> dict:
-        """Record the customer's answer to a step: validate it, look it up in the ontology, write the record."""
+        """Record the customer's answer to a step: validate it, look it up in the attached ontology, write the record.
+        All or nothing: if the run cannot be written, the answer is not kept and an object created for it is removed."""
+        created: list[str] = []
         with self._lock:
-            state = self.state(run_id)
-            if state["status"] != "in_progress":
-                raise WorkflowError("run_closed", f"Run {run_id} is {state['status']} and can no longer be changed.")
-            by_id = {step["step_id"]: step for step in state["steps"]}
-            if step_id not in by_id:
-                raise WorkflowError("unknown_step", f"'{step_id}' is not a step of {state['workflow']}.",
-                                    steps=[{"step_id": s["step_id"], "name": s["name"], "status": s["status"]} for s in state["steps"]])
-            current = by_id[step_id]
-            askable = [s["step_id"] for s in state["ask_now"]]
-            correcting = current["status"] == "done"
-            if current["status"] == "not_applicable":
-                raise WorkflowError("step_not_applicable", f"{current['name']} does not apply to this run: no arrow leads to it "
-                                    "given the answers so far.", ask_now=state["ask_now"])
-            if not correcting and step_id not in askable:
-                raise WorkflowError("not_next_step", f"{current['name']} cannot be taken yet: an earlier step has to be answered first.",
-                                    ask_now=state["ask_now"])
-            step = next(s for s in self.graph(state["workflow_id"])["steps"] if s["step_id"] == step_id)
+            try:
+                with self.workflows.changing_runs():
+                    return self._submit(run_id, step_id, value, said, created)
+            except BaseException:
+                for node_id in created:
+                    self.knowledge.remove_node(node_id)
+                raise
+
+    def _submit(self, run_id: str, step_id: str, value: str, said: str, created_objects: list[str]) -> dict:
+        state = self.state(run_id)
+        if state["status"] != "in_progress":
+            raise WorkflowError("run_closed", f"Run {run_id} is {state['status']} and can no longer be changed.")
+        by_id = {step["step_id"]: step for step in state["steps"]}
+        if step_id not in by_id:
+            raise WorkflowError("unknown_step", f"'{step_id}' is not a step of {state['workflow']}.",
+                                steps=[{"step_id": s["step_id"], "name": s["name"], "status": s["status"]} for s in state["steps"]])
+        current = by_id[step_id]
+        askable = [s["step_id"] for s in state["ask_now"]]
+        correcting = current["status"] == "done"
+        if current["status"] == "not_applicable":
+            raise WorkflowError("step_not_applicable", f"{current['name']} does not apply to this run: no arrow leads to it "
+                                "given the answers so far.", ask_now=state["ask_now"])
+        if not correcting and step_id not in askable:
+            raise WorkflowError("not_next_step", f"{current['name']} cannot be taken yet: an earlier step has to be answered first.",
+                                ask_now=state["ask_now"])
+        step = next(s for s in self.graph(state["workflow_id"], self.workflows.run(run_id).get("definition"))["steps"]
+                    if s["step_id"] == step_id)
+        if step["value_type"] == TROUBLESHOOT:
+            cleaned, node, read = self._troubleshooting_result(self.workflows.run(run_id), step, value)
+            created = False
+        else:
             cleaned = self._clean(step, value)
             node, created, read = self._lookup(step, cleaned)
-            facts = {step["collects"]: cleaned, **read}
+            if created:
+                created_objects.append(node["node_id"])
+        facts = {step["collects"]: cleaned, **read}
 
-            number = run_id.split("_")[1]
-            record_id = f"REC_{number}_{len(state['records']) + 1}"
-            for old in state["records"]:
-                if old["step_id"] == step_id and old["status"] == "current":
-                    self.store.update_properties(old["record_id"], {"status": "superseded"})
-            self.store.add_node(record_id, RECORD, f"Run {number}: {step['name']}",
-                                properties={"value": cleaned, "said": said, "status": "current", "facts": facts, "recorded_at": _now()})
-            self.store.add_edge(run_id, "HAS_RECORD", record_id)
-            self.store.add_edge(record_id, "RECORD_OF", step_id)
-            if node:
-                self.store.add_edge(record_id, "RESOLVED_TO", node["node_id"])
+        number = run_id.split("_")[1]
+        run = self.workflows.run(run_id)
+        record_id = f"REC_{number}_{len(run['records']) + 1}"
+        for old in run["records"]:
+            if old["step_id"] == step_id and old["status"] == "current":
+                old["status"] = "superseded"
+        run["records"].append({
+            "record_id": record_id, "step_id": step_id, "step": step["name"], "value": cleaned, "said": said, "status": "current",
+            "facts": facts, "recorded_at": _now(),
+            # The only link from a run into the ontology: the id of the object the answer matched or created.
+            "resolved_to": ({"object_id": node["node_id"], "type": node["node_type"], "name": node["canonical_name"],
+                             **({"ontology": node["ontology"]} if node.get("ontology") else {})} if node else None)})
 
+        after = self.state(run_id)
+        if after["all_steps_done"]:
+            run.update(status="completed", closed_at=_now(), outcome=after["outcome"])
             after = self.state(run_id)
-            if after["all_steps_done"]:
-                self.store.update_properties(run_id, {"status": "completed", "closed_at": _now()})
-                after = self.state(run_id)
-            return {
-                "recorded": {"record_id": record_id, "step_id": step_id, "value": cleaned, "corrected_an_earlier_answer": correcting,
-                             "matched": ({"object_id": node["node_id"], "type": node["node_type"], "name": node["canonical_name"],
-                                          "newly_created": created} if node else None),
-                             "facts_added": facts},
-                "status": after["status"], "all_steps_done": after["all_steps_done"], "ask_now": after["ask_now"],
-                "closing_guidance": after["closing_guidance"], "facts": after["facts"],
-                "next": ("Every step is done. Close the conversation following closing_guidance." if after["all_steps_done"] else
-                         "Ask the customer the question in ask_now."),
-                "provenance": after["provenance"],
-            }
+        return {
+            "recorded": {"record_id": record_id, "step_id": step_id, "value": cleaned, "corrected_an_earlier_answer": correcting,
+                         "matched": ({"object_id": node["node_id"], "type": node["node_type"], "name": node["canonical_name"],
+                                      "newly_created": created} if node else None),
+                         "facts_added": facts},
+            "status": after["status"], "all_steps_done": after["all_steps_done"], "ask_now": after["ask_now"],
+            "outcome": after["outcome"], "closing_guidance": after["closing_guidance"], "facts": after["facts"],
+            "next": (f"Every step is done{'; the run ends in: ' + after['outcome']['name'] if after['outcome'] else ''}. "
+                     "Close the conversation following closing_guidance." if after["all_steps_done"] else
+                     "Ask the customer the question in ask_now."),
+            "provenance": after["provenance"],
+        }
+
+    # ---------------------------------------------------------- troubleshooting
+
+    def _troubleshoot_step(self, run_id: str, step_id: str) -> dict:
+        state = self.state(run_id)
+        if state["status"] != "in_progress":
+            raise WorkflowError("run_closed", f"Run {run_id} is {state['status']} and can no longer be changed.")
+        step = next((s for s in state["steps"] if s["step_id"] == step_id), None)
+        if not step or step["value_type"] != TROUBLESHOOT:
+            raise WorkflowError("not_a_troubleshoot_step", f"'{step_id}' is not a troubleshooting step of {state['workflow']}.",
+                                ask_now=state["ask_now"])
+        if step_id not in [s["step_id"] for s in state["ask_now"]]:
+            raise WorkflowError("not_next_step", f"{step['name']} cannot be started yet.", ask_now=state["ask_now"])
+        if not self.troubleshooting:
+            raise WorkflowError("troubleshooting_unavailable", "Troubleshooting is not connected to this workflow workspace.")
+        return state
+
+    def start_troubleshooting(self, run_id: str, step_id: str, description: str) -> dict:
+        """Open a troubleshooting case for a troubleshoot step, from the customer's own description of the problem.
+        The device is linked when the model the workflow found is one the troubleshooting ontology knows."""
+        with self._lock:
+            state = self._troubleshoot_step(run_id, step_id)
+            existing = (self.workflows.run(run_id).get("cases") or {}).get(step_id)
+            if existing and self.troubleshooting.case_state(existing)["status"] == "in_progress":
+                case = self.troubleshooting.case_state(existing)
+            else:
+                model = str(state["facts"].get("model") or "")
+                device = next((d["node_id"] for d in self.troubleshooting.store.all_nodes("Device") if model and any(
+                    contains_phrase(model, name) or contains_phrase(name, model) for name in [d["canonical_name"]] + d["synonyms"])), None)
+                with self.workflows.changing_runs():
+                    case = self.troubleshooting.open_case(description, device, channel="voice")
+                    self.workflows.run(run_id).setdefault("cases", {})[step_id] = case["case_id"]
+            return {"case_id": case["case_id"], "device": case["device"], "status": case["status"],
+                    "next": "Run the customer's description through match_symptoms and record an assessment, then call "
+                            "suggest_next_check and lead the customer through it one step at a time. Pass this case_id to "
+                            "every troubleshooting tool. When the case is resolved, escalated, or has a solution selected, "
+                            "call submit_step for this step with the case id.",
+                    "facts_known": {k: v for k, v in state["facts"].items() if k in ("model", "warranty_status", "warranty_end")}}
+
+    def _troubleshooting_result(self, run: dict, step: dict, value: str) -> tuple[str, dict, dict]:
+        """A troubleshoot step is done when its case is closed: fixed (resolved), or not (escalated, or a solution such
+        as a repair selected but not confirmed as a fix). Returns the case id, the case, and the facts it adds."""
+        if not self.troubleshooting:
+            raise WorkflowError("troubleshooting_unavailable", "Troubleshooting is not connected to this workflow workspace.")
+        case_id = (run.get("cases") or {}).get(step["step_id"])
+        if not case_id:
+            raise WorkflowError("troubleshooting_not_started", f"{step['name']}: no case has been opened yet. Call start_troubleshooting first.")
+        if str(value).strip() and str(value).strip() != case_id:
+            raise WorkflowError("wrong_case", f"{step['name']} is being worked as case {case_id}, not '{value}'.", case_id=case_id)
+        case = self.troubleshooting.case_state(case_id)
+        if case["status"] == "in_progress" and not case["selected_solution"]:
+            raise WorkflowError("troubleshooting_not_finished", f"Case {case_id} is still open. Keep troubleshooting with the customer.",
+                                hint="Continue with suggest_next_check. Use select_solution with outcome 'resolved' once the customer "
+                                     "confirms the fix worked, or escalate_case if it cannot be fixed on this call.")
+        symptom = case["confirmed_symptom"]
+        facts = {"fixed": case["status"] == "resolved",
+                 "symptom": symptom["name"] if symptom else None,
+                 "solution": case["selected_solution"]["name"] if case["selected_solution"] else None}
+        node = {"node_id": case_id, "node_type": "SupportCase", "canonical_name": case["name"], "ontology": "troubleshooting"}
+        return case_id, node, facts
 
     def abandon(self, run_id: str, reason: str) -> dict:
-        with self._lock:
+        with self._lock, self.workflows.changing_runs():
             state = self.state(run_id)
             if state["status"] != "in_progress":
                 raise WorkflowError("run_closed", f"Run {run_id} is already {state['status']}.")
-            self.store.update_properties(run_id, {"status": "abandoned", "closed_at": _now(), "closed_because": reason})
+            self.workflows.run(run_id).update(status="abandoned", closed_at=_now(), closed_because=reason)
             state = self.state(run_id)
             return {"abandoned": True, "reason": reason, "collected_so_far": state["facts"], "provenance": state["provenance"]}

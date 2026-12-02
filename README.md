@@ -41,7 +41,7 @@ python3 -m venv .venv
 Open **http://localhost:8600**. API documentation is at http://localhost:8600/docs.
 
 ```bash
-.venv/bin/python -m pytest -q                                   # 101 tests, about 13 seconds
+.venv/bin/python -m pytest -q                                   # 124 tests
 .venv/bin/python -m ontolab.cli coverage                        # tool coverage, no model needed
 .venv/bin/python -m ontolab.cli ask "What should the agent do after a power reset fails?" --config B
 .venv/bin/python -m ontolab.cli evaluate --split test --repeats 3
@@ -81,7 +81,7 @@ ontolab/api        FastAPI service
   ├─ graphrag/     flattened profiles, hybrid retrieval, terminology mappings
   ├─ troubleshooting/  case engine, tools and agent for the diagram-based ontology
   ├─ harness/       the same agent loop run by the OpenAI Agents SDK
-  ├─ workflow/      generic engine and tools for business workflows stored in an ontology
+  ├─ workflow/      business workflows (their own store, engine and tools); steps attach to an ontology
   ├─ ontology/     definition format, ingestion, SQL graph store, rule evaluation    ← Layer 3
   ├─ semantic/     governed semantic view compiled to SQL                            ← Layer 2
   └─ sample/       the laptop-support ontology and synthetic operational data        ← Layer 1
@@ -328,11 +328,13 @@ sections; the Explorer can show either ontology.
 - **Troubleshooting**: play the customer; the agent works the case on the diagram-based ontology while
   the case record (candidates, check results, assessment history, solution, evidence graph) fills in
   beside the conversation. Stored cases, including the three examples, can be opened and read.
-- **Workflow**: business workflows stored as data in a third ontology
-  (`data/ontology/workflow_intake.yaml`). *Build*: draw a workflow on a canvas, adding, dragging,
+- **Workflow**: business workflows, kept in their own store (`data/workflows/`), apart from the
+  ontology. The workflow is the process; the ontology is the knowledge
+  (`data/ontology/support_reference.yaml`). *Build*: draw a workflow on a canvas, adding, dragging,
   connecting and deleting step nodes, and click a step to attach the ontology its answer is matched
-  against. *Run*: the agent leads a customer through it, and each answer is validated, looked up and
-  recorded in the ontology by a generic engine (`ontolab/workflow/`). See `logic/workflow-as-data.md`.
+  against. A run ends at an outcome node (resolved, escalate, open work order, dispatch technician),
+  chosen by the arrows from the facts collected. *Run*: the agent leads a customer through it, and each answer is validated, looked up in
+  the attached ontology and recorded in the run by a generic engine (`ontolab/workflow/`). See `logic/workflow-as-data.md`.
 - **Test Chat**: a free conversation for testing the agent workflow, memory and harness. Choose who
   runs the loop (built-in runtime or OpenAI Agents SDK), a tool set, the memory setting and the
   instructions; then see what the agent did each turn and exactly what it remembers. Opens no case.
@@ -390,7 +392,8 @@ web/                the JavaScript interface
 data/
   ontology/laptop_support.yaml     sample ontology (generated; synthetic)
   ontology/troubleshooting_ideal.yaml   diagram-based troubleshooting ontology with example cases
-  ontology/workflow_intake.yaml    business workflows as data, with their reference objects
+  ontology/support_reference.yaml  the knowledge workflow steps attach to (customers, devices, regions)
+  workflows/shipped_workflows.yaml the two business workflows that ship with the lab
   workflows/saved_workflows.json   workflows drawn in the builder (created on first save)
   semantic_view.yaml               semantic layer definition
   terminology_mappings.yaml        curated mappings for agent E

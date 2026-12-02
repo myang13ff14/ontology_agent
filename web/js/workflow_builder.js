@@ -1,19 +1,25 @@
-// Workflow builder: draw a workflow as a graph. Add step nodes, drag them, connect them with arrows,
-// delete them, and click a node to attach the ontology it works with. Saving writes the drawing into
-// the ontology, where the generic engine runs it.
+// Workflow builder: draw a workflow as a graph. Add step nodes and outcome nodes, drag them, connect them
+// with arrows, delete them, and click a step to attach the ontology it works with. A run ends at an outcome:
+// resolved, escalate, open a work order, or dispatch a technician. The workflow is saved in the
+// workflow store, not in the ontology; the generic engine runs it.
 
 import { apiGet, apiPost, h, s, banner, spinner, select, field, fill } from './core.js';
 
 const W = 190, H = 78;                 // node size on the canvas
 const b = { workflows: null, catalog: null, draft: null, selected: null, problems: [], dirty: false, note: null, busy: false, nextTemp: 1 };
 
-const blankWorkflow = () => ({ workflow_id: null, name: 'New workflow', definition: '', opening: '', closing: '', from_file: false, steps: [], arrows: [] });
+const blankWorkflow = () => ({ workflow_id: null, name: 'New workflow', definition: '', opening: '', closing: '', from_file: false, steps: [], outcomes: [], arrows: [] });
 const stepOf = (id) => b.draft.steps.find((x) => x.step_id === id);
-const labelOf = (step) => step.name || 'Unnamed step';
+const outcomeOf = (id) => b.draft.outcomes.find((x) => x.outcome_id === id);
+const nodeOf = (id) => stepOf(id) || outcomeOf(id);
+const labelOf = (node) => node.name || (node.outcome_id ? 'Unnamed outcome' : 'Unnamed step');
+const kindLabel = (kind) => (b.catalog.outcome_kinds[kind] || kind).split(':')[0];
+const KIND_ICON = { resolved: '✓', escalate: '↑', work_order: '▤', dispatch_technician: '⚑' };
 
 // Facts a step produces: its own answer, whether it matched, and what it reads from the matched object.
 function factsOf(step) {
   const facts = step.collects ? [step.collects] : [];
+  if (step.value_type === 'troubleshoot') facts.push('fixed', 'symptom', 'solution');
   if (step.binding && step.collects) facts.push(`${step.collects}_found`, ...(step.binding.exposes || []), ...Object.keys(step.binding.defaults || {}));
   return [...new Set(facts)];
 }
@@ -40,6 +46,7 @@ export function renderBuilder(root, { openWorkflow, onChanged, onRun }) {
   async function load(workflowId) {
     b.draft = workflowId ? await apiGet(`/workflow/definitions/${workflowId}`) : blankWorkflow();
     b.draft.steps.forEach((step) => { step.choices = step.choices || []; });
+    b.draft.outcomes = b.draft.outcomes || [];
     Object.assign(b, { selected: null, problems: [], dirty: false, note: null });
   }
   const touch = () => { b.dirty = true; b.note = null; drawToolbar(); };
@@ -71,7 +78,7 @@ export function renderBuilder(root, { openWorkflow, onChanged, onRun }) {
     fill(wires, s('defs', {}, s('marker', { id: 'wf-head', viewBox: '0 0 10 10', refX: '9', refY: '5', markerWidth: '7', markerHeight: '7', orient: 'auto-start-reverse' },
       s('path', { d: 'M0,0 L10,5 L0,10 z', class: 'wf-head' }))),
     b.draft.arrows.map((arrow, index) => {
-      const from = stepOf(arrow.source), to = stepOf(arrow.target);
+      const from = stepOf(arrow.source), to = nodeOf(arrow.target);
       if (!from || !to) return null;
       const { a, z, path } = route(from, to);
       const chosen = b.selected?.kind === 'arrow' && b.selected.id === index;
@@ -79,36 +86,49 @@ export function renderBuilder(root, { openWorkflow, onChanged, onRun }) {
       const text = arrow.condition ? `if ${arrow.condition}` : (siblingsConditional ? 'otherwise' : '');
       return s('g', { class: `wf-wire${chosen ? ' chosen' : ''}${badArrows.has(index) ? ' bad' : ''}`, onmousedown: (e) => { e.stopPropagation(); pick({ kind: 'arrow', id: index }); } },
         s('path', { d: path, class: 'hit' }), s('path', { d: path, class: 'line', 'marker-end': 'url(#wf-head)' }),
+        // Arrows into an outcome: the label sits just above the outcome, so the labels of a row of outcomes do not collide.
         text ? s('text', Math.abs(z[0] - a[0]) < 10 ? { x: z[0] + 8, y: a[1] + (z[1] - a[1]) * 0.6, 'text-anchor': 'start' }
-          : { x: a[0] + (z[0] - a[0]) * 0.7, y: a[1] + (z[1] - a[1]) * 0.55 - 6, 'text-anchor': 'middle' }, text.length > 44 ? `${text.slice(0, 42)}…` : text) : null);
+          : outcomeOf(arrow.target) && z[1] > a[1] ? { x: z[0] + 6, y: z[1] - 8, 'text-anchor': 'start' }
+            : { x: a[0] + (z[0] - a[0]) * 0.7, y: a[1] + (z[1] - a[1]) * 0.55 - 6, 'text-anchor': 'middle' },
+        s('title', {}, text), outcomeOf(arrow.target) && text.length > 30 ? `${text.slice(0, 28)}…` : text.length > 44 ? `${text.slice(0, 42)}…` : text) : null);
     }));
   }
 
   function drawCanvas() {
     const starts = new Set(b.draft.steps.map((x) => x.step_id));
     b.draft.arrows.forEach((a) => starts.delete(a.target));
-    const bad = new Set(b.problems.filter((p) => p.where === 'step').map((p) => p.id));
-    const width = Math.max(1200, ...b.draft.steps.map((x) => x.x + W + 200)), height = Math.max(440, ...b.draft.steps.map((x) => x.y + H + 120));
+    const bad = new Set(b.problems.filter((p) => p.where === 'step' || p.where === 'outcome').map((p) => p.id));
+    const all = [...b.draft.steps, ...b.draft.outcomes];
+    const width = Math.max(1200, ...all.map((x) => x.x + W + 200)), height = Math.max(440, ...all.map((x) => x.y + H + 120));
     wires = s('svg', { class: 'wf-wires', width, height });
     const surface = h('div', { class: 'wf-surface', style: { width: `${width}px`, height: `${height}px` } }, wires,
       b.draft.steps.map((step) => {
         const node = h('div', { class: `wf-node${b.selected?.kind === 'step' && b.selected.id === step.step_id ? ' chosen' : ''}${bad.has(step.step_id) ? ' bad' : ''}`,
           'data-step': step.step_id, style: { left: `${step.x}px`, top: `${step.y}px`, width: `${W}px`, height: `${H}px` },
-          onmousedown: (e) => startDrag(e, step) },
+          onmousedown: (e) => startDrag(e, step, { kind: 'step', id: step.step_id }) },
         h('div', { class: 'title' }, labelOf(step), starts.has(step.step_id) ? h('span', { class: 'tag' }, 'start') : null),
         h('div', { class: 'sub' }, step.collects ? `collects ${step.collects}` : 'not set up yet'),
-        h('div', { class: `onto${step.binding ? ' on' : ''}` }, step.binding ? `◆ ${step.binding.object_type}` : '◇ no ontology attached'),
+        h('div', { class: `onto${step.binding || step.value_type === 'troubleshoot' ? ' on' : ''}` },
+          step.value_type === 'troubleshoot' ? '◆ troubleshooting ontology' : step.binding ? `◆ ${step.binding.object_type}` : '◇ no ontology attached'),
         h('div', { class: 'wf-handle', title: 'Drag to another step to connect', onmousedown: (e) => startConnect(e, step) }));
         return node;
       }),
-      b.draft.steps.length ? null : h('div', { class: 'wf-empty muted' }, 'Empty canvas. Click "Add step" to place the first step.'));
+      // Outcome nodes: where a run ends. They ask nothing and have no arrows out.
+      b.draft.outcomes.map((end) => h('div', {
+        class: `wf-node wf-outcome kind-${end.kind}${b.selected?.kind === 'outcome' && b.selected.id === end.outcome_id ? ' chosen' : ''}${bad.has(end.outcome_id) ? ' bad' : ''}`,
+        'data-step': end.outcome_id, style: { left: `${end.x}px`, top: `${end.y}px`, width: `${W}px`, height: `${H}px` },
+        onmousedown: (e) => startDrag(e, end, { kind: 'outcome', id: end.outcome_id }) },
+      h('div', { class: 'title' }, h('span', { class: 'wf-kind-icon', 'aria-hidden': 'true' }, KIND_ICON[end.kind] || '■'), labelOf(end)),
+      h('div', { class: 'sub' }, `outcome · ${kindLabel(end.kind)}`),
+      h('div', { class: 'sub' }, end.closing ? 'ends the run; closing line set' : 'ends the run'))),
+      all.length ? null : h('div', { class: 'wf-empty muted' }, 'Empty canvas. Click "Add step" to place the first step, and "Add outcome" for where a run ends.'));
     fill(canvas, surface);
     drawWires();
   }
 
   const point = (e) => { const box = canvas.firstChild.getBoundingClientRect(); return [e.clientX - box.left, e.clientY - box.top]; };
 
-  function startDrag(e, step) {
+  function startDrag(e, step, selection) {
     if (e.target.classList.contains('wf-handle')) return;
     e.preventDefault();
     canvas.focus();
@@ -121,7 +141,7 @@ export function renderBuilder(root, { openWorkflow, onChanged, onRun }) {
       moved = true;
       drawWires();
     };
-    const up = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); if (moved) touch(); pick({ kind: 'step', id: step.step_id }); };
+    const up = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); if (moved) touch(); pick(selection); };
     window.addEventListener('mousemove', move); window.addEventListener('mouseup', up);
   }
 
@@ -134,7 +154,7 @@ export function renderBuilder(root, { openWorkflow, onChanged, onRun }) {
       window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up);
       ghost.remove();
       const target = document.elementFromPoint(ev.clientX, ev.clientY)?.closest('.wf-node')?.dataset.step;
-      if (!target || target === step.step_id) return;
+      if (!target || target === step.step_id || !nodeOf(target)) return;
       if (b.draft.arrows.some((a) => a.source === step.step_id && a.target === target)) { pick({ kind: 'arrow', id: b.draft.arrows.findIndex((a) => a.source === step.step_id && a.target === target) }); return; }
       b.draft.arrows.push({ source: step.step_id, target, condition: null });
       touch();
@@ -158,9 +178,24 @@ export function renderBuilder(root, { openWorkflow, onChanged, onRun }) {
     pick({ kind: 'step', id: step.step_id });
   }
 
+  function addOutcome() {
+    const all = [...b.draft.steps, ...b.draft.outcomes];
+    const right = all.length ? Math.max(...all.map((x) => x.x)) : -W;
+    const column = b.draft.outcomes.filter((x) => x.x === right);
+    const end = { outcome_id: `new_end_${b.nextTemp++}`, name: 'Resolved', kind: 'resolved', closing: '',
+      x: column.length ? right : right + W + 50, y: column.length ? Math.max(...column.map((x) => x.y)) + H + 40 : 60 };
+    b.draft.outcomes.push(end);
+    touch();
+    pick({ kind: 'outcome', id: end.outcome_id });
+  }
+
   function removeSelected() {
     if (!b.selected) return;
-    if (b.selected.kind === 'step') {
+    if (b.selected.kind === 'outcome') {
+      const id = b.selected.id;
+      b.draft.outcomes = b.draft.outcomes.filter((x) => x.outcome_id !== id);
+      b.draft.arrows = b.draft.arrows.filter((a) => a.target !== id);
+    } else if (b.selected.kind === 'step') {
       const id = b.selected.id;
       b.draft.steps = b.draft.steps.filter((x) => x.step_id !== id);
       b.draft.arrows = b.draft.arrows.filter((a) => a.source !== id && a.target !== id);
@@ -175,10 +210,11 @@ export function renderBuilder(root, { openWorkflow, onChanged, onRun }) {
   function tidy() {
     // Rows by how far each step is from a starting step, top to bottom; steps on the same row side by side.
     const depth = {};
-    const visit = (id, d) => { if ((depth[id] ?? -1) >= d || d > b.draft.steps.length) return; depth[id] = d; b.draft.arrows.filter((a) => a.source === id).forEach((a) => visit(a.target, d + 1)); };
+    const all = [...b.draft.steps, ...b.draft.outcomes];
+    const visit = (id, d) => { if ((depth[id] ?? -1) >= d || d > all.length) return; depth[id] = d; b.draft.arrows.filter((a) => a.source === id).forEach((a) => visit(a.target, d + 1)); };
     b.draft.steps.filter((x) => !b.draft.arrows.some((a) => a.target === x.step_id)).forEach((x) => visit(x.step_id, 0));
     const rows = {};
-    b.draft.steps.forEach((step) => { const d = depth[step.step_id] ?? 0; rows[d] = (rows[d] ?? 0) + 1; step.x = 40 + (rows[d] - 1) * (W + 40); step.y = 40 + d * (H + 56); });
+    all.forEach((step) => { const d = depth[step.step_id ?? step.outcome_id] ?? 0; rows[d] = (rows[d] ?? 0) + 1; step.x = 40 + (rows[d] - 1) * (W + 40); step.y = 40 + d * (H + 56); });
     touch(); drawCanvas();
   }
 
@@ -188,6 +224,11 @@ export function renderBuilder(root, { openWorkflow, onChanged, onRun }) {
     oninput: (e) => { object[key] = e.target.value || (key === 'name' ? '' : null); touch(); drawCanvas(); if (after) after(); } }, area ? (object[key] ?? '') : null));
 
   function ontologyBox(step) {
+    if (step.value_type === 'troubleshoot') {
+      return h('div', { class: 'wf-onto-box' }, h('h3', {}, 'Ontology attached to this step'),
+        h('p', { class: 'small' }, 'The troubleshooting ontology: symptoms, checks and solutions. At this step the agent opens a troubleshooting case from the customer\'s description and leads them through the checks one step at a time.'),
+        h('p', { class: 'small muted' }, 'The step is done when the case is closed: fixed, escalated, or with a solution such as a repair chosen. It adds the facts fixed (true or false), symptom and solution, for the arrows after it.'));
+    }
     const types = b.catalog.object_types;
     const type = step.binding && types.find((t) => t.object_type === step.binding.object_type);
     const setType = (value) => {
@@ -221,6 +262,19 @@ export function renderBuilder(root, { openWorkflow, onChanged, onRun }) {
 
   function drawPanel() {
     const sel = b.selected;
+    if (sel?.kind === 'outcome' && outcomeOf(sel.id)) {
+      const end = outcomeOf(sel.id);
+      const into = b.draft.arrows.filter((a) => a.target === end.outcome_id);
+      fill(panel, h('h2', {}, 'Outcome'),
+        h('p', { class: 'small muted' }, 'Where a run ends. When every step is done, the run ends at the outcome an arrow led to. The arrows decide it, from the facts collected; the agent does not choose.'),
+        text('Name', end, 'name'),
+        field('Kind', select(Object.entries(b.catalog.outcome_kinds).map(([value, label]) => ({ value, label })), end.kind, (v) => { end.kind = v; touch(); drawCanvas(); drawPanel(); })),
+        text('What the agent tells the customer when the run ends here', end, 'closing', { area: true }),
+        h('p', { class: 'small muted' }, into.length ? ['Reached from: ', ...into.map((a, i) => h('span', {}, i ? '; ' : '', h('b', {}, labelOf(stepOf(a.source) || {})), a.condition ? ` if ${a.condition}` : ' (otherwise)'))]
+          : 'No arrow leads here yet. Drag from the dot on a step onto this outcome.'),
+        h('button', { class: 'btn danger', onclick: removeSelected }, 'Delete this outcome'));
+      return;
+    }
     if (sel?.kind === 'step' && stepOf(sel.id)) {
       const step = stepOf(sel.id);
       const produced = h('p', { class: 'small muted' });
@@ -246,7 +300,7 @@ export function renderBuilder(root, { openWorkflow, onChanged, onRun }) {
       const arrow = b.draft.arrows[sel.id];
       const known = factsUpTo(arrow.source);
       fill(panel, h('h2', {}, 'Arrow'),
-        h('p', {}, h('b', {}, labelOf(stepOf(arrow.source))), ' → ', h('b', {}, labelOf(stepOf(arrow.target)))),
+        h('p', {}, h('b', {}, labelOf(stepOf(arrow.source))), ' → ', h('b', {}, labelOf(nodeOf(arrow.target))), outcomeOf(arrow.target) ? ' (outcome)' : ''),
         field('Follow this arrow only if (leave empty for always / otherwise)', h('input', { type: 'text', placeholder: "warranty_status == 'in_warranty'", value: arrow.condition ?? '',
           oninput: (e) => { arrow.condition = e.target.value.trim() || null; touch(); drawWires(); } })),
         h('p', { class: 'small muted' }, 'Facts known at this point: ', known.length ? known.map((f) => h('code', {}, f, ' ')) : 'none yet; give the steps before it a fact name.'),
@@ -258,8 +312,9 @@ export function renderBuilder(root, { openWorkflow, onChanged, onRun }) {
       text('Name', b.draft, 'name', { after: drawToolbar }),
       text('What it is for', b.draft, 'definition', { area: true }),
       text('What the agent says first', b.draft, 'opening', { area: true }),
-      text('How the agent closes, once every step is done', b.draft, 'closing', { area: true }),
-      h('p', { class: 'small muted' }, 'Click a step to edit it and attach ontology to it. Drag a step to move it. Drag from the dot on a step\'s right edge onto another step to connect them. Click an arrow to give it a condition. Select a step or an arrow and press Delete to remove it.'),
+      text('How the agent closes when the run reaches no outcome', b.draft, 'closing', { area: true }),
+      h('p', { class: 'small muted' }, 'Click a step to edit it and attach ontology to it. Drag a step to move it. Drag from the dot on a step\'s right edge onto another step, or onto an outcome, to connect them. Click an arrow to give it a condition. Select a step, outcome or arrow and press Delete to remove it.'),
+      h('p', { class: 'small muted' }, 'Add an outcome for each way a run can end: resolved, escalate, open a work order, or dispatch a technician. Each outcome has its own closing line.'),
       h('p', { class: 'small muted' }, 'A step with no arrow into it is a starting step. Several starting steps can be asked in any order.'));
   }
 
@@ -279,7 +334,7 @@ export function renderBuilder(root, { openWorkflow, onChanged, onRun }) {
         const saved = (await apiPost('/workflow/definitions', body)).saved;
         b.draft = saved; b.dirty = false; b.selected = null;
         b.workflows = (await apiGet('/workflow/workflows')).workflows;
-        b.note = { kind: 'good', text: `Saved "${saved.name}" into the ontology. It can be run now.` };
+        b.note = { kind: 'good', text: `Saved "${saved.name}". It can be run now.` };
         onChanged();
       } else b.note = null;
     } catch (err) { b.note = { kind: 'bad', text: err.message }; }
@@ -304,12 +359,13 @@ export function renderBuilder(root, { openWorkflow, onChanged, onRun }) {
     fill(toolbar,
       field('Workflow', select(options, b.draft.workflow_id || '', async (v) => { await load(v || null); drawAll(); })),
       h('button', { class: 'btn', onclick: addStep }, 'Add step'),
-      h('button', { class: 'btn', disabled: !b.draft.steps.length, onclick: tidy }, 'Tidy up'),
+      h('button', { class: 'btn', onclick: addOutcome }, 'Add outcome'),
+      h('button', { class: 'btn', disabled: !b.draft.steps.length && !b.draft.outcomes.length, onclick: tidy }, 'Tidy up'),
       h('button', { class: 'btn primary', disabled: b.busy, onclick: save }, b.busy ? 'Saving…' : 'Save'),
       b.draft.workflow_id && !b.dirty ? h('button', { class: 'btn', onclick: () => onRun(b.draft.workflow_id) }, 'Run it') : null,
       b.draft.workflow_id && !b.draft.from_file ? h('button', { class: 'btn danger', onclick: removeWorkflow }, 'Delete workflow') : null,
       h('span', { class: 'small muted' }, b.dirty ? 'Unsaved changes' : (b.draft.workflow_id ? 'Saved' : 'Not saved yet'),
-        b.draft.from_file ? ' · ships with the ontology file; your edits are saved on top of it' : ''));
+        b.draft.from_file ? ' · ships with the lab; your edits are saved on top of it' : ''));
   }
 
   function drawAll() { drawToolbar(); drawIssues(); drawCanvas(); drawPanel(); }

@@ -1,5 +1,6 @@
-// Workflow: a business workflow stored as data in the ontology. The left side is the conversation;
-// the right side is the run: every step, its status, the answer, and what it matched in the ontology.
+// Workflow: a business workflow, which is separate from the ontology. The left side is the conversation;
+// the right side is the run: every step, its status, the answer, and what it matched in the ontology
+// attached to that step.
 
 import { apiGet, apiPost, h, table, block, details, banner, spinner, select, field, richText, fill } from './core.js';
 import { traceView } from './trace.js';
@@ -21,20 +22,27 @@ function runPanel(run, live) {
   return h('div', { class: 'card' },
     h('h2', {}, `${run.run_id} · ${run.workflow} `, h('span', { class: `badge ${STATUS_TONE[run.status]}` }, pretty(run.status)),
       live ? null : h('span', { class: 'small muted' }, '  viewing a stored run')),
+    run.outcome ? h('div', { class: `wf-run-outcome kind-${run.outcome.kind}` }, h('b', {}, 'Ended in: ', run.outcome.name), ` · ${pretty(run.outcome.kind)}`) : null,
     h('h3', {}, 'Steps'),
     table([
       { label: '#', render: (s) => String(s.position) },
       { label: 'Step', render: (s) => h('div', {}, s.name, s.reached_when.some((r) => r.condition) ? h('div', { class: 'small muted' }, s.reached_when.filter((r) => r.condition).map((r) => `after ${r.after} if ${r.condition}`).join('; ')) : null) },
       { label: 'Status', render: (s) => h('span', { class: `badge ${asking.has(s.step_id) ? 'accent' : STATUS_TONE[s.status]}` }, asking.has(s.step_id) ? 'asking now' : STATUS_LABEL[s.status]) },
       { label: 'Answer', render: (s) => (s.value === null ? '' : h('code', {}, s.value)) },
-      { label: 'Matched in the ontology', render: (s) => (s.resolved_to ? `${s.resolved_to.type}: ${s.resolved_to.name}` : '') },
+      { label: 'Matched in the ontology', render: (s) => (!s.resolved_to ? '' : s.resolved_to.in_ontology === false
+        ? h('span', { class: 'small', title: 'This object is no longer in the ontology' }, `${s.resolved_to.type}: ${s.resolved_to.name} (missing)`)
+        : `${s.resolved_to.type}: ${s.resolved_to.name}`) },
     ], run.steps),
     h('h3', { style: { marginTop: '12px' } }, `Facts (${facts.length})`),
     facts.length ? table([{ label: 'Fact', render: (f) => h('code', {}, f[0]) }, { label: 'Value', render: (f) => String(f[1]) }], facts, { maxHeight: 220 })
       : h('p', { class: 'muted' }, 'None yet. Facts come from the answers and from the objects they match; later steps depend on them.'),
+    run.outcomes?.length ? h('div', {}, h('h3', { style: { marginTop: '12px' } }, 'Outcomes'),
+      table([{ key: 'name', label: 'Outcome' }, { label: 'Kind', render: (o) => pretty(o.kind) },
+        { label: 'Status', render: (o) => h('span', { class: `badge ${o.status === 'reached' ? 'good' : 'neutral'}` }, { reached: 'reached', later: 'still possible', not_reached: 'not reached' }[o.status]) },
+        { label: 'Reached when', render: (o) => o.reached_when.map((r) => `after ${r.after}${r.condition ? ` if ${r.condition}` : ' (otherwise)'}`).join('; ') }], run.outcomes)) : null,
     run.records.some((r) => r.status === 'superseded') ? details(`Corrected answers (${run.records.filter((r) => r.status === 'superseded').length})`, () =>
       table([{ key: 'record_id', label: 'Record' }, { key: 'value', label: 'Earlier value' }, { key: 'said', label: 'Customer said' }], run.records.filter((r) => r.status === 'superseded'))) : null,
-    run.closing_guidance ? details('Closing guidance from the workflow', () => h('p', {}, run.closing_guidance)) : null);
+    run.closing_guidance ? details(run.outcome ? `Closing guidance for "${run.outcome.name}"` : 'Closing guidance from the workflow', () => h('p', {}, run.closing_guidance)) : null);
 }
 
 export function renderWorkflow(root) {
@@ -55,7 +63,7 @@ export function renderWorkflow(root) {
   if (view.mode === 'build') {
     const box = h('div', {});
     fill(root, h('h1', {}, 'Workflow'),
-      h('p', { class: 'muted' }, 'Draw a workflow: add steps, drag them, connect them with arrows, and click a step to attach the ontology it works with. Saving writes the drawing into the ontology, and it can be run straight away.'),
+      h('p', { class: 'muted' }, 'Draw a workflow: add steps, drag them, connect them with arrows, and click a step to attach the ontology it works with. The workflow is the business process; the ontology is the knowledge a step looks its answer up in. A saved workflow can be run straight away.'),
       modeSwitch, box);
     renderBuilder(box, {
       openWorkflow: view.buildOpen,
@@ -113,7 +121,8 @@ export function renderWorkflow(root) {
         field('Agent loop run by', select(meta.status.harness.available.map((x) => ({ value: x, label: HARNESS_LABEL[x] + (x === meta.status.harness.default ? ' (default)' : '') })),
           view.harness || meta.status.harness.default, (v) => { view.harness = v; }))),
       h('p', { class: 'small muted' }, `${chosen.definition} Steps: ${chosen.steps.map((s) => s.name).join(', ')}. `
-        + (chosen.arrows.length ? `${chosen.arrows.length} arrows, ${chosen.arrows.filter((a) => a.condition).length} with a condition.` : 'No arrows: the steps can be taken in any order.'),
+        + (chosen.arrows.length ? `${chosen.arrows.length} arrows, ${chosen.arrows.filter((a) => a.condition).length} with a condition.` : 'No arrows: the steps can be taken in any order.')
+        + (chosen.outcomes?.length ? ` Ends in one of: ${chosen.outcomes.map((o) => o.name).join(', ')}.` : ''),
       ' ', h('a', { href: '#', onclick: (e) => { e.preventDefault(); view.mode = 'build'; view.buildOpen = chosen.workflow_id; resetBuilder(); rerender(); } }, 'Open it in the builder')),
       h('div', { class: 'chips', style: { marginBottom: '10px' } }, ['Hi, I need to get my laptop repaired.', 'Hello', 'I want to extend my warranty.'].map((text) => h('button', { class: 'chip', onclick: () => send(text) }, text)))) : chat,
     view.error ? banner('bad', view.error) : null,
@@ -125,21 +134,22 @@ export function renderWorkflow(root) {
   const stored = h('div', { class: 'card' }, h('h2', {}, 'Recorded runs'),
     table([{ key: 'run_id', label: 'Run' }, { key: 'workflow', label: 'Workflow' },
       { label: 'Status', render: (r) => h('span', { class: `badge ${STATUS_TONE[r.status]}` }, pretty(r.status)) },
+      { label: 'Outcome', render: (r) => (r.outcome ? r.outcome.name : '') },
       { key: 'opened_with', label: 'Customer opened with' }, { label: 'Started', render: (r) => (r.started_at || '').replace('T', ' ') }],
     meta.runs, { maxHeight: 220, selected: (r) => view.browsing && r.run_id === view.browsing.run_id,
       onRow: async (r) => { try { view.browsing = await apiGet(`/workflow/runs/${r.run_id}`); } catch (err) { view.error = err.message; } rerender(); } }),
     h('div', { class: 'controls', style: { marginTop: '10px', marginBottom: 0 } },
       view.browsing ? h('button', { class: 'btn', onclick: () => { view.browsing = null; rerender(); } }, 'Back to the live run') : null,
-      h('button', { class: 'btn', disabled: view.busy, title: 'Reload the ontology file: removes runs started here and customers they added',
+      h('button', { class: 'btn', disabled: view.busy, title: 'Removes the runs started here, and the customers those runs added to the ontology',
         onclick: async () => { await apiPost('/workflow/reset'); view.meta = null; resetBuilder(); newRun(); } }, 'Reset runs')));
 
   fill(root, h('h1', {}, 'Workflow'),
-    h('p', { class: 'muted' }, `The agent leads a customer through a business workflow that is stored as data in the ontology (${meta.status.ontology.name} v${meta.status.ontology.version}; synthetic). `
-      + 'Each step is checked, looked up and recorded in the ontology. The agent has the same three tools whatever the workflow is; code decides which step may be taken, whether an answer is valid, and when the run is complete.'),
+    h('p', { class: 'muted' }, `The agent leads a customer through a business workflow. The workflow is the process; the ontology is the knowledge (${meta.status.ontology.name} v${meta.status.ontology.version}; synthetic). `
+      + 'Each step checks the answer, looks it up in the ontology attached to that step, and records it in the run. The agent has the same three tools whatever the workflow is; code decides which step may be taken, whether an answer is valid, and when the run is complete.'),
     modeSwitch,
     h('div', { class: 'grid two' }, conversation, view.browsing ? runPanel(view.browsing, false) : runPanel(liveRun, true)), stored,
     h('div', { class: 'card' }, h('h2', {}, 'How this agent is set up'),
       details(`Tools (${meta.tools.tools.length})`, () => table([{ label: 'Tool', render: (t) => h('code', {}, t.name) }, { key: 'description', label: 'What it does' }], meta.tools.tools)),
       details('System prompt', () => block(meta.tools.system_prompt, 360)),
-      details('Where the workflow is defined', () => h('p', {}, 'In the ontology: Workflow and WorkflowStep objects, with NEXT arrows between the steps. Two workflows ship in data/ontology/workflow_intake.yaml; the ones you draw under "Build a workflow" are saved on top. Open the Ontology Explorer and choose "Workflows (as data)" to see them as stored.'))));
+      details('Where the workflow and the ontology are kept', () => h('p', {}, 'Separately. Workflows are not ontology: two ship in data/workflows/shipped_workflows.yaml, and the ones you draw under "Build a workflow" are saved in data/workflows/saved_workflows.json. Runs are kept in runs/workflow_runs.json. The ontology is the knowledge the steps attach to (customers, registered devices, service regions), in data/ontology/support_reference.yaml; open the Ontology Explorer and choose "Support reference (used by workflows)" to see it.'))));
 }

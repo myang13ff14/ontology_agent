@@ -1,0 +1,63 @@
+# The knowledge that business workflows work with, for a Lenovo support POC: customers on file,
+# registered devices and service regions.
+#
+# ALL DATA IS SYNTHETIC AND ILLUSTRATIVE. Lenovo product-line names make the POC concrete, but the
+# customers, serial numbers, service regions and warranty details are invented. This is NOT
+# official Lenovo data.
+#
+# This file is the ontology: what is known. It holds no workflow. Workflows are the business
+# process and live in data/workflows/. A workflow step attaches to an object type declared here,
+# so that the customer's answer is matched against these objects.
+
+ontology:
+  name: support_reference
+  version: "0.4.0"
+  description: Customers on file, registered devices and service regions that workflow steps look answers up in. Synthetic and illustrative; not official Lenovo data.
+  source: synthetic
+  synthetic: true
+
+object_types:
+  - name: Customer
+    description: A person or organisation on file.
+    properties:
+      - {name: account_type, type: string, description: consumer or business.}
+      - {name: on_file_since, type: string, description: Year the customer was first recorded.}
+  - name: RegisteredDevice
+    description: One physical device, identified by its serial number.
+    properties:
+      - {name: serial_number, type: string, required: true, description: Eight letters and digits.}
+      - {name: model, type: string, required: true, description: Product model.}
+      - {name: warranty_status, type: string, required: true, description: in_warranty or expired.}
+      - {name: warranty_end, type: string, description: Date the warranty ends or ended.}
+  - name: ServiceRegion
+    description: A city served by support, and the kind of service available there.
+    properties:
+      - {name: service_type, type: string, required: true, description: "onsite (a technician visits) or depot (the device is shipped to a repair centre)."}
+
+relationship_types: []
+
+profile_recipes: {}
+
+nodes:
+  # ---- service regions ----
+  - {id: REG_AUSTIN, type: ServiceRegion, name: Austin, definition: On-site service area., synonyms: [Round Rock], properties: {service_type: onsite}}
+  - {id: REG_SEATTLE, type: ServiceRegion, name: Seattle, definition: On-site service area., synonyms: [Bellevue], properties: {service_type: onsite}}
+  - {id: REG_CHICAGO, type: ServiceRegion, name: Chicago, definition: On-site service area., synonyms: [Evanston], properties: {service_type: onsite}}
+  - {id: REG_DENVER, type: ServiceRegion, name: Denver, definition: Depot service area., synonyms: [Boulder], properties: {service_type: depot}}
+  - {id: REG_MIAMI, type: ServiceRegion, name: Miami, definition: Depot service area., synonyms: [], properties: {service_type: depot}}
+  - {id: REG_RALEIGH, type: ServiceRegion, name: Raleigh, definition: On-site service area., synonyms: [Cary, Durham, Morrisville, Chapel Hill], properties: {service_type: onsite}}
+
+  # ---- customers on file ----
+  - {id: CUST_001, type: Customer, name: Dana Whitfield, definition: Customer on file., synonyms: [D. Whitfield], properties: {account_type: consumer, on_file_since: "2022"}}
+  - {id: CUST_002, type: Customer, name: Northwind Traders, definition: Business customer on file., synonyms: [Northwind], properties: {account_type: business, on_file_since: "2020"}}
+  - {id: CUST_003, type: Customer, name: Luis Ortega, definition: Customer on file., synonyms: [], properties: {account_type: consumer, on_file_since: "2024"}}
+
+  # ---- registered devices ----
+  - {id: RD_PF3K9A2B, type: RegisteredDevice, name: "ThinkPad T14 Gen 4 (PF3K9A2B)", definition: Registered device., properties: {serial_number: PF3K9A2B, model: ThinkPad T14 Gen 4, warranty_status: in_warranty, warranty_end: "2027-09-30"}}
+  - {id: RD_MP1X77QZ, type: RegisteredDevice, name: "IdeaPad Slim 5 (MP1X77QZ)", definition: Registered device., properties: {serial_number: MP1X77QZ, model: IdeaPad Slim 5, warranty_status: expired, warranty_end: "2025-11-15"}}
+  - {id: RD_YX9004LK, type: RegisteredDevice, name: "Yoga 7 (YX9004LK)", definition: Registered device., properties: {serial_number: YX9004LK, model: Yoga 7, warranty_status: in_warranty, warranty_end: "2027-03-01"}}
+  - {id: RD_LG5R2210, type: RegisteredDevice, name: "Legion 5 Pro (LG5R2210)", definition: Registered device., properties: {serial_number: LG5R2210, model: Legion 5 Pro, warranty_status: expired, warranty_end: "2026-01-20"}}
+  - {id: RD_12345678, type: RegisteredDevice, name: "ThinkPad X1 Carbon Gen 11 (12345678)", definition: Registered device., properties: {serial_number: "12345678", model: ThinkPad X1 Carbon Gen 11, warranty_status: in_warranty, warranty_end: "2028-03-31"}}
+  - {id: RD_T480OLD1, type: RegisteredDevice, name: "ThinkPad T480 (T480OLD1)", definition: Registered device., properties: {serial_number: T480OLD1, model: ThinkPad T480, warranty_status: expired, warranty_end: "2023-06-30"}}
+
+edges: []

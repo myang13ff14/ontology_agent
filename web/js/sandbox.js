@@ -7,6 +7,7 @@ import { traceView } from './trace.js';
 const view = {
   options: null, conversationId: null, turns: [], busy: false, draft: '', error: null, memory: null,
   harness: 'native', toolset: 'test', tools: null, prompt: null, memoryOn: true, memoryTurns: 6,
+  setupOpen: null, // null: open until the conversation starts, then collapsed; true/false once the user has toggled it
 };
 const IDEAS = {
   none: ['My name is Sam and my order number is 4417.', 'What is my order number?', 'Summarise what I have told you so far.'],
@@ -58,8 +59,14 @@ export function renderSandbox(root) {
 
   // Settings are fixed once the conversation starts, so a result can always be traced to one setup.
   const lock = { disabled: started };
-  const settings = h('div', { class: 'card' },
-    h('h2', {}, 'Setup', started ? h('span', { class: 'small muted' }, '  fixed for this conversation; "New chat" to change') : null),
+  const setupOpen = view.setupOpen ?? !started;
+  const setupSummary = `${harness.label} · ${toolset.label}${toolset.tools.length ? ` (${chosenTools.length} of ${toolset.tools.length} tools)` : ''} · memory ${view.memoryOn ? 'on' : 'off'}`;
+  const setupHeader = h('button', { class: 'collapse-head', 'aria-expanded': String(setupOpen), title: setupOpen ? 'Collapse setup' : 'Expand setup',
+    onclick: () => { view.setupOpen = !setupOpen; rerender(); } },
+  h('span', { class: 'collapse-arrow' }, setupOpen ? '▾' : '▸'), h('h2', {}, 'Setup'),
+  h('span', { class: 'small muted' }, setupOpen ? (started ? 'fixed for this conversation; "New chat" to change' : '') : setupSummary));
+  const settings = !setupOpen ? h('div', { class: 'card collapsed' }, setupHeader) : h('div', { class: 'card' },
+    setupHeader,
     h('div', { class: 'controls' },
       field('Agent loop run by (harness)', select(options.harnesses, view.harness, (v) => { view.harness = v; rerender(); }, lock)),
       field('Tools', select(options.toolsets, view.toolset, (v) => { view.toolset = v; view.tools = null; rerender(); }, lock)),

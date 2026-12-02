@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import threading
+from contextlib import contextmanager
 from typing import Any, Iterable
 
 import duckdb
@@ -101,6 +102,21 @@ class Database:
         sql = f"INSERT INTO {table} ({', '.join(columns)}) VALUES ({', '.join('?' for _ in columns)})"
         with self._lock:
             self._conn.executemany(sql, [[row[c] for c in columns] for row in rows])
+
+    @contextmanager
+    def transaction(self):
+        """Run several statements as one: all of them are kept, or, if anything inside fails, none are."""
+        with self._lock:
+            self._conn.execute("BEGIN TRANSACTION")
+            try:
+                yield
+                self._conn.execute("COMMIT")
+            except BaseException:
+                try:
+                    self._conn.execute("ROLLBACK")
+                except duckdb.Error:
+                    pass  # a failed COMMIT may already have ended the transaction
+                raise
 
     def scalar(self, sql: str, params: Iterable[Any] | None = None) -> Any:
         rows = self.query(sql, params)

@@ -75,3 +75,38 @@ def ingest(db: Database, definition: OntologyDefinition | str | Path) -> dict:
         "relationship_types": len(definition.relationship_types), "nodes": len(definition.nodes),
         "edges": len(definition.edges),
     }
+
+
+def reload_keeping_runtime(db: Database, store, definition: OntologyDefinition) -> list[str]:
+    """Load a changed ontology file without losing what was created while the lab was in use (source 'runtime'):
+    customers added during workflow runs, troubleshooting cases and their records, and the links between them.
+
+    Everything happens in one transaction. An object or link that no longer fits the new schema cannot be kept; each
+    one is reported, and the rest of the reload goes ahead."""
+    from ..errors import ToolError  # local import: errors imports nothing from here, but keep the module light
+
+    nodes = [node for node in store.all_nodes() if node["source"] == "runtime"]
+    edges = [edge for edge in store.all_edges(True) if edge["source"] == "runtime"]
+    problems: list[str] = []
+    with db.transaction():
+        ingest(db, definition)
+        types = store.object_types()
+        for node in nodes:
+            try:
+                if node["node_type"] not in types:
+                    raise ToolError("unknown_object_type", f"the ontology no longer has the type {node['node_type']}")
+                declared = {p["name"] for p in types[node["node_type"]]["properties"]}
+                store.add_node(node["node_id"], node["node_type"], node["canonical_name"], node["definition"], node["synonyms"],
+                               {k: v for k, v in node["properties"].items() if k in declared})
+            except ToolError as exc:
+                problems.append(f"{node['node_id']} ({node['node_type']}), created while the lab was in use, could not be kept "
+                                f"after the ontology file changed: {exc.message}")
+        for edge in edges:
+            try:
+                new_id = store.add_edge(edge["source_node_id"], edge["relationship_type"], edge["target_node_id"],
+                                        edge["properties"], edge.get("confidence") or 1.0)
+                db.execute("UPDATE kg_edge SET edge_id = ? WHERE edge_id = ?", [edge["edge_id"], new_id])
+            except ToolError as exc:
+                problems.append(f"Link {edge['relationship_type']} from {edge['source_node_id']} to {edge['target_node_id']} could "
+                                f"not be kept after the ontology file changed: {exc.message}")
+    return problems

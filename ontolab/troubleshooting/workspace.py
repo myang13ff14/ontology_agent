@@ -10,7 +10,7 @@ from ..agents.configs import AgentConfig
 from ..config import DATA_DIR, Settings
 from ..db import Database
 from ..ontology.definition import load_definition
-from ..ontology.ingest import content_hash, ingest
+from ..ontology.ingest import content_hash, ingest, reload_keeping_runtime
 from ..ontology.store import OntologyStore
 from ..tools.registry import ToolRegistry
 from .engine import TroubleshootingEngine
@@ -108,12 +108,15 @@ def build_workspace(settings: Settings | None = None, db_path: str | None = None
     db = Database(path)
     store = OntologyStore(db, settings.limits)
     # Load the ontology file on first use, and again whenever the file has changed since it was loaded.
-    # Reloading replaces the stored graph, so cases opened in the lab under the old file are removed.
+    # Cases opened in the lab, and everything recorded on them, are kept across such a reload.
     definition = load_definition(ONTOLOGY_PATH)
     stored = db.scalar("SELECT content_hash FROM ontology_meta")
+    problems: list[str] = []
     if stored != content_hash(definition):
-        ingest(db, definition)
+        problems = reload_keeping_runtime(db, store, definition)
     engine = TroubleshootingEngine(store)
     registry = ToolRegistry(store.version, settings.tool_timeout_s)
     register_troubleshooting_tools(registry, engine)
-    return Workspace(settings, db, store, registry, engine)
+    workspace = Workspace(settings, db, store, registry, engine)
+    workspace.load_problems = problems
+    return workspace

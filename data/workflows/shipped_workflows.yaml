@@ -1,0 +1,253 @@
+# Business workflows that ship with the lab, for a Lenovo support POC.
+#
+# ALL CONTENT IS SYNTHETIC AND ILLUSTRATIVE. This is NOT official Lenovo process.
+#
+# A workflow is the business process: steps joined by arrows. It is not part of the ontology.
+# The ontology is the knowledge (customers, registered devices, service regions; see
+# data/ontology/support_reference.yaml). A step may attach ontology through its `binding`:
+# the object type its answer is matched against.
+#
+# A workflow ends at an outcome: resolved, escalate, open a work order, or dispatch a technician.
+# Arrows decide which one, from the facts collected; the agent does not choose it.
+#
+# Workflows drawn in the lab's builder are saved beside this file, in saved_workflows.json,
+# in the same shape. A saved workflow with the same id replaces the one here.
+
+workflows:
+- workflow_id: WF_SERVICE_INTAKE
+  name: Service Request Intake
+  definition: 'Identify the customer and the laptop, understand the problem, and try to fix it on the call. Only if it cannot be fixed, collect
+    what the repair needs: a location and an address only when the laptop is in warranty.'
+  opening: Tell the customer you will take a few details to open the service request.
+  steps:
+  - step_id: STEP_NAME
+    name: Customer name
+    definition: Who the request is for. A caller not on file is added.
+    ask: What is your full name?
+    collects: customer_name
+    value_type: text
+    pattern: ^.+ .+$
+    hint: Ask for both first and last name.
+    binding:
+      defaults:
+        account_type: consumer
+      exposes:
+      - account_type
+      match: name
+      object_type: Customer
+      on_missing: create
+    x: 250
+    y: 40
+  - step_id: STEP_SERIAL
+    name: Serial number
+    definition: Identifies the device and brings back its model and warranty.
+    ask: What is the serial number? It is on the label underneath the laptop, after the letters S and N.
+    collects: serial_number
+    value_type: code
+    pattern: ^[A-Z0-9]{8}$
+    hint: The serial number is eight letters and digits. Ask the customer to read it again, one character at a time.
+    binding:
+      defaults:
+        warranty_status: unverified
+      exposes:
+      - model
+      - warranty_status
+      - warranty_end
+      match: exact
+      object_type: RegisteredDevice
+      on_missing: continue
+      property: serial_number
+    x: 470
+    y: 40
+  - step_id: STEP_MODEL
+    name: Model
+    definition: Asked only when the serial number is not on file.
+    ask: I could not find that serial number. Which model is the laptop? It is usually printed near the keyboard or on the lid.
+    collects: model
+    value_type: text
+    x: 250
+    y: 160
+  - step_id: STEP_ISSUE
+    name: Issue
+    definition: A short description of the problem.
+    ask: In a sentence or two, what is wrong with the laptop?
+    collects: issue_summary
+    value_type: text
+    x: 470
+    y: 160
+  - step_id: STEP_TROUBLESHOOT
+    name: Troubleshoot
+    definition: Try to fix the problem on the call, check by check, using the troubleshooting ontology.
+    ask: Work through the problem with the customer one step at a time, using the troubleshooting tools.
+    collects: troubleshooting_case
+    value_type: troubleshoot
+    hint: Keep going with the troubleshooting checks until the problem is fixed, a repair is chosen, or the case is escalated.
+    x: 470
+    y: 280
+  - step_id: STEP_CITY
+    name: City
+    definition: Decides whether a technician can visit. Asked only when the laptop is in warranty.
+    ask: Which city or town is the laptop in?
+    collects: city
+    value_type: text
+    hint: Ask for the city or town.
+    binding:
+      defaults:
+        service_type: depot
+      exposes:
+      - service_type
+      match: mention
+      object_type: ServiceRegion
+      on_missing: continue
+    x: 250
+    y: 400
+  - step_id: STEP_VISIT_SLOT
+    name: Visit slot
+    definition: 'Asked only when a technician visit is available: in warranty, and the city has on-site service.'
+    ask: A technician can come to you. Would you prefer a morning or an afternoon visit?
+    collects: visit_slot
+    value_type: choice
+    hint: Ask the customer to choose morning or afternoon.
+    choices:
+    - morning
+    - afternoon
+    x: 30
+    y: 520
+  - step_id: STEP_ADDRESS
+    name: Street address
+    definition: Where the technician goes, or where the repair box is sent. Asked only once that service is decided.
+    ask: What is the street address where the laptop is?
+    collects: address
+    value_type: text
+    hint: Ask for the house number and the street.
+    x: 250
+    y: 520
+  - step_id: STEP_CONFIRM
+    name: Confirmation
+    definition: Read the details back and get a yes.
+    ask: 'Read back the name, the serial number, and the address if one was given, in one sentence, then ask: is that all correct?'
+    collects: confirmed
+    value_type: choice
+    hint: If the customer says something is wrong, record the corrected step first, then ask again.
+    required_value: 'yes'
+    choices:
+    - 'yes'
+    - 'no'
+    x: 470
+    y: 520
+  arrows:
+  - source: STEP_NAME
+    target: STEP_SERIAL
+  - source: STEP_SERIAL
+    target: STEP_MODEL
+    condition: serial_number_found == false
+  - source: STEP_SERIAL
+    target: STEP_ISSUE
+  - source: STEP_MODEL
+    target: STEP_ISSUE
+  - source: STEP_ISSUE
+    target: STEP_TROUBLESHOOT
+  - source: STEP_TROUBLESHOOT
+    target: END_RESOLVED
+    condition: fixed == true
+  - source: STEP_TROUBLESHOOT
+    target: STEP_CITY
+    condition: fixed == false and warranty_status == 'in_warranty'
+  - source: STEP_TROUBLESHOOT
+    target: STEP_CONFIRM
+  - source: STEP_CITY
+    target: STEP_VISIT_SLOT
+    condition: service_type == 'onsite'
+  - source: STEP_CITY
+    target: STEP_ADDRESS
+  - source: STEP_VISIT_SLOT
+    target: STEP_ADDRESS
+  - source: STEP_ADDRESS
+    target: STEP_CONFIRM
+  - source: STEP_CONFIRM
+    target: END_DISPATCH
+    condition: service_type == 'onsite' and warranty_status == 'in_warranty'
+  - source: STEP_CONFIRM
+    target: END_ESCALATE
+    condition: warranty_status == 'unverified'
+  - source: STEP_CONFIRM
+    target: END_WORK_ORDER
+  outcomes:
+  - outcome_id: END_RESOLVED
+    name: Resolved
+    kind: resolved
+    closing: Tell the customer you are glad it is working again, that the request is closed, and that they can call back if the problem returns.
+    x: 30
+    y: 280
+  - outcome_id: END_DISPATCH
+    name: Dispatch technician
+    kind: dispatch_technician
+    closing: Tell the customer a technician will come to the address they gave, in the visit slot they chose, and that they will get a confirmation
+      message the day before.
+    x: 30
+    y: 640
+  - outcome_id: END_WORK_ORDER
+    name: Open work order
+    kind: work_order
+    closing: Tell the customer a repair work order is open. If warranty_status is expired, a paid repair quote will be sent first, before any
+      repair; otherwise a repair box with a prepaid label will be sent to the address they gave.
+    x: 470
+    y: 640
+  - outcome_id: END_ESCALATE
+    name: Escalate to tier 2
+    kind: escalate
+    closing: Tell the customer the laptop could not be found under that serial number, so a senior colleague will check ownership and warranty
+      and call back within one business day.
+    x: 250
+    y: 640
+- workflow_id: WF_WARRANTY_EXTENSION
+  name: Warranty Extension Enquiry
+  definition: Collect what is needed to quote a warranty extension.
+  opening: Tell the customer you need three details to prepare a quote, in any order they like.
+  closing: Tell the customer a quote for the chosen term will be emailed to the address they gave. If serial_number_found is false, say the serial
+    number will need to be verified first.
+  steps:
+  - step_id: STEP_EXT_SERIAL
+    name: Serial number
+    definition: Identifies the device whose warranty is to be extended.
+    ask: What is the serial number of the laptop? It is on the label underneath, after the letters S and N.
+    collects: serial_number
+    value_type: code
+    pattern: ^[A-Z0-9]{8}$
+    hint: The serial number is eight letters and digits. Ask the customer to read it again, one character at a time.
+    binding:
+      defaults:
+        warranty_status: unverified
+      exposes:
+      - model
+      - warranty_status
+      - warranty_end
+      match: exact
+      object_type: RegisteredDevice
+      on_missing: continue
+      property: serial_number
+    x: 30
+    y: 40
+  - step_id: STEP_EMAIL
+    name: Email
+    definition: Where to send the quote.
+    ask: Which email address should the quote go to?
+    collects: email
+    value_type: email
+    pattern: ^[^@ ]+@[^@ ]+\.[^@ ]+$
+    hint: Ask the customer to spell the email address.
+    x: 250
+    y: 40
+  - step_id: STEP_TERM
+    name: Extension term
+    definition: How long to extend for.
+    ask: Would you like to extend by one year or by two years?
+    collects: extension_term
+    value_type: choice
+    hint: Ask the customer to choose one year or two years.
+    choices:
+    - one_year
+    - two_years
+    x: 470
+    y: 40
+  arrows: []

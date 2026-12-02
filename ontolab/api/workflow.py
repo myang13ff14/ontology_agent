@@ -1,4 +1,4 @@
-"""API for the workflow workspace: business workflows stored as data in an ontology."""
+"""API for the workflow workspace: business workflows, and the ontology their steps attach to."""
 
 from __future__ import annotations
 
@@ -16,7 +16,7 @@ from ..harness.agents_sdk import AgentsSDKHarness, HarnessError
 from ..llm.base import LLMError
 from ..llm.factory import make_llm
 from ..workflow.builder import WorkflowDraft
-from ..workflow.workspace import CONFIG, WorkflowWorkspace
+from ..workflow.workspace import ResetError, WorkflowWorkspace
 
 router = APIRouter(prefix="/workflow", tags=["workflow"])
 state: dict[str, Any] = {}
@@ -73,7 +73,7 @@ def check(draft: WorkflowDraft) -> dict:
 
 @router.post("/definitions")
 def save(draft: WorkflowDraft) -> dict:
-    """Save a drawn workflow into the ontology. Rejected, with every problem listed, unless it is valid."""
+    """Save a drawn workflow. Rejected, with every problem listed, unless it is valid."""
     try:
         return {"saved": ws().builder.save(draft), "problems": []}
     except ToolError as exc:
@@ -90,7 +90,7 @@ def delete(workflow_id: str) -> dict:
 
 @router.get("/tools")
 def tools() -> dict:
-    return {"tools": [ws().registry.describe(name) for name in CONFIG.tools], "system_prompt": ws().system_prompt("<run id>")}
+    return {"tools": [ws().registry.describe(name) for name in ws().config.tools], "system_prompt": ws().system_prompt("<run id>")}
 
 
 @router.get("/runs")
@@ -125,7 +125,7 @@ def chat(body: ChatRequest) -> dict:
             run_id = ws().engine.start_run(body.workflow_id, message)["run_id"]
         except ToolError as exc:
             raise HTTPException(400, exc.message) from None
-        conversation = memory.start(CONFIG.key)
+        conversation = memory.start(ws().config.key)
         harness = body.harness or state["default_harness"]
         state["runs"][conversation.conversation_id], state["harness_of"][conversation.conversation_id] = run_id, harness
     if not conversation.lock.acquire(blocking=False):
@@ -133,21 +133,24 @@ def chat(body: ChatRequest) -> dict:
     try:
         if harness == "agents_sdk":
             trace = state["sdk"].run(
-                message, instructions=ws().system_prompt(run_id), tools=ws().registry, tool_names=list(CONFIG.tools),
-                conversation_id=conversation.conversation_id, agent_name=CONFIG.name, config_key=CONFIG.key,
+                message, instructions=ws().system_prompt(run_id), tools=ws().registry, tool_names=list(ws().config.tools),
+                conversation_id=conversation.conversation_id, agent_name=ws().config.name, config_key=ws().config.key,
                 max_tool_calls=body.max_tool_calls or 12, tool_timeout_s=ws().settings.tool_timeout_s,
                 run_timeout_s=ws().settings.run_timeout_s, ontology_version=ws().store.version(), model=body.llm_model)
             conversation.total_turns += 1
             conversation.last_used = time.monotonic()
         else:
             llm = make_llm(None, body.llm_model) if body.llm_model else None
-            trace = state["runtime"].run(message, CONFIG.key, llm=llm, config=CONFIG, system=ws().system_prompt(run_id),
+            trace = state["runtime"].run(message, ws().config.key, llm=llm, config=ws().config, system=ws().system_prompt(run_id),
                                          history=memory.history(conversation), max_tool_calls=body.max_tool_calls or 12)
             turn_messages = trace.pop("_turn_messages")
             trace["harness"] = "native"
             if trace["stop_reason"] != "llm_error":
                 memory.remember(conversation, message, turn_messages)
-        trace["subgraph"]["workspace"] = "workflow"
+        # A turn spent troubleshooting touched the troubleshooting ontology: draw its evidence from there.
+        troubleshooting = ws().engine.troubleshooting
+        touched = set(troubleshooting.store.get_objects(trace["subgraph"]["node_ids"])) if troubleshooting else set()
+        trace["subgraph"]["workspace"] = "troubleshooting" if touched else "workflow"
         return {"conversation_id": conversation.conversation_id, "run_id": run_id, "harness": harness, "trace": trace,
                 "run": ws().engine.state(run_id)}
     except (LLMError, HarnessError) as exc:
@@ -158,7 +161,11 @@ def chat(body: ChatRequest) -> dict:
 
 @router.post("/reset")
 def reset() -> dict:
-    """Restore the ontology file: runs started in the lab and customers they added are removed."""
-    state["runs"].clear()
+    """Remove the runs and restore the ontology file, which removes customers added during runs."""
+    try:
+        loaded = ws().reset()
+    except ResetError as exc:
+        raise HTTPException(500, str(exc)) from None
+    state["runs"].clear()  # only once the reset has succeeded, so open conversations survive a failed one
     state["harness_of"].clear()
-    return {"loaded": ws().reset(), "status": ws().status()}
+    return {"loaded": loaded, "status": ws().status()}

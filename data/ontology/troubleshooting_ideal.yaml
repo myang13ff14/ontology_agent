@@ -24,7 +24,7 @@
 
 ontology:
   name: troubleshooting_ideal
-  version: "0.3.0"
+  version: "0.3.1"
   description: Lenovo laptop troubleshooting (hardware, software, warranty) modelled on the design diagram, with ideal example data. Synthetic and illustrative; not official Lenovo guidance.
   source: synthetic (designed from the diagram)
   synthetic: true
@@ -729,7 +729,8 @@ nodes:
     synonyms: [no power, won't turn on, does not start, dead when I press power]
     properties:
       typical_expressions: ["Nothing happens when I press the power button, not even a light", "It won't turn on even when plugged in, and there is no sound at all"]
-      vague_expressions: [my computer is dead, my laptop is broken, the screen is dead, it won't work]
+      # 0.3.1: everyday ways of saying it that fit both this and Black Screen, so the checks have to tell them apart.
+      vague_expressions: [my computer is dead, my laptop is broken, the screen is dead, it won't work, can't turn on, cannot turn on, doesn't turn on, not turning on, can't turn it on, won't start up]
       distinguishing_conditions:
         - {check: CK_POWER_LED, expect: "off", note: No indicator light means the laptop is not getting power}
         - {check: CK_FAN_SOUND, expect: silent, note: No fan sound rules out "powered but no picture"}
@@ -742,7 +743,8 @@ nodes:
     synonyms: [blank screen, no display, no picture, screen stays black]
     properties:
       typical_expressions: ["The power light is on and the fan is running, but the screen stays black", "It makes the startup sound but there is no picture"]
-      vague_expressions: [the screen is dead, the screen is broken, my laptop is broken, it won't work]
+      # 0.3.1: see Laptop Won't Power On.
+      vague_expressions: [the screen is dead, the screen is broken, my laptop is broken, it won't work, can't turn on, cannot turn on, doesn't turn on, not turning on, can't turn it on, won't start up]
       distinguishing_conditions:
         - {check: CK_POWER_LED, expect: lit, note: "The light is on, so the laptop has power"}
         - {check: CK_SCREEN_PHYSICAL, expect: intact, note: An undamaged screen rules out physical damage}
