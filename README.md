@@ -41,7 +41,7 @@ python3 -m venv .venv
 Open **http://localhost:8600**. API documentation is at http://localhost:8600/docs.
 
 ```bash
-.venv/bin/python -m pytest -q                                   # 124 tests
+.venv/bin/python -m pytest -q                                   # 138 tests
 .venv/bin/python -m ontolab.cli coverage                        # tool coverage, no model needed
 .venv/bin/python -m ontolab.cli ask "What should the agent do after a power reset fails?" --config B
 .venv/bin/python -m ontolab.cli evaluate --split test --repeats 3
@@ -82,6 +82,7 @@ ontolab/api        FastAPI service
   ├─ troubleshooting/  case engine, tools and agent for the diagram-based ontology
   ├─ harness/       the same agent loop run by the OpenAI Agents SDK
   ├─ workflow/      business workflows (their own store, engine and tools); steps attach to an ontology
+  ├─ auto_ontology/ ontology generated from uploaded transcripts (modelled on NVIDIA auto-ontology)
   ├─ ontology/     definition format, ingestion, SQL graph store, rule evaluation    ← Layer 3
   ├─ semantic/     governed semantic view compiled to SQL                            ← Layer 2
   └─ sample/       the laptop-support ontology and synthetic operational data        ← Layer 1
@@ -325,6 +326,10 @@ sections; the Explorer can show either ontology.
 - **Agent Playground**: ask a question of several configurations side by side, then follow up with
   each one (each remembers its own conversation); final answer, tool trace with arguments and
   results, generated SQL, traversed subgraph, metrics, and what is currently in memory.
+- **Auto Ontology**: upload customer-service transcripts and generate an ontology from them, following
+  NVIDIA auto-ontology's method (extract into tables with verbatim evidence, then generate concepts,
+  synonyms, relationships, conditional links and candidate rules). The result opens in the Explorer as
+  "Auto-generated". See [logic/auto-ontology.md](logic/auto-ontology.md).
 - **Troubleshooting**: play the customer; the agent works the case on the diagram-based ontology while
   the case record (candidates, check results, assessment history, solution, evidence graph) fills in
   beside the conversation. Stored cases, including the three examples, can be opened and read.

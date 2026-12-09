@@ -30,7 +30,8 @@ from ..semantic.view import SemanticQuery
 from ..services import Services, build_services
 from ..troubleshooting.workspace import build_workspace
 from ..workflow.workspace import build_workflow_workspace
-from . import sandbox, troubleshooting, workflow
+from ..auto_ontology.workspace import TABLE_NOTES as AUTO_TABLE_NOTES, build_auto_workspace
+from . import auto_ontology, sandbox, troubleshooting, workflow
 
 state: dict[str, Any] = {}
 
@@ -43,6 +44,8 @@ async def lifespan(app: FastAPI):
         troubleshooting.install(build_workspace(state["services"].settings))
     if "workspace" not in workflow.state:
         workflow.install(build_workflow_workspace(state["services"].settings, troubleshooting=troubleshooting.ws()))
+    if "workspace" not in auto_ontology.state:
+        auto_ontology.install(build_auto_workspace(state["services"].settings))
     if "toolsets" not in sandbox.state:
         sandbox.install(state["services"], troubleshooting.ws())
     yield
@@ -177,7 +180,9 @@ def graph_store(workspace: str | None):
         return troubleshooting.ws().store
     if workspace == "workflow":
         return workflow.ws().store
-    raise HTTPException(400, f"Unknown workspace '{workspace}'. Use 'benchmark', 'troubleshooting' or 'workflow'.")
+    if workspace == "generated":
+        return auto_ontology.ws().store
+    raise HTTPException(400, f"Unknown workspace '{workspace}'. Use 'benchmark', 'troubleshooting', 'workflow' or 'generated'.")
 
 
 @app.get("/ontology/schema")
@@ -289,6 +294,7 @@ TABLE_NOTES = {
     "service_case": "Operational data: synthetic service cases.",
     "diagnostic_execution": "Operational data: each diagnostic action performed in a case.",
     "work_order": "Operational data: repairs and part shipments raised from cases.",
+    **AUTO_TABLE_NOTES,
 }
 
 
@@ -299,7 +305,9 @@ def data_db(workspace: str | None):
         return troubleshooting.ws().db
     if workspace == "workflow":
         return workflow.ws().db
-    raise HTTPException(400, f"Unknown workspace '{workspace}'. Use 'benchmark', 'troubleshooting' or 'workflow'.")
+    if workspace == "generated":
+        return auto_ontology.ws().db
+    raise HTTPException(400, f"Unknown workspace '{workspace}'. Use 'benchmark', 'troubleshooting', 'workflow' or 'generated'.")
 
 
 def data_columns(db, table: str) -> list[dict]:
@@ -545,6 +553,7 @@ def evaluation_trace(run_id: str, task_id: str, config: str, repeat: int = 1) ->
 app.include_router(troubleshooting.router)
 app.include_router(sandbox.router)
 app.include_router(workflow.router)
+app.include_router(auto_ontology.router)
 
 # The JavaScript frontend. Mounted last so every API route above takes precedence.
 app.mount("/", StaticFiles(directory=str(ROOT / "web"), html=True), name="web")

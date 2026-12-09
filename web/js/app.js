@@ -5,6 +5,7 @@ import { renderTroubleshooting } from './troubleshooting.js';
 import { renderSandbox } from './sandbox.js';
 import { renderWorkflow } from './workflow.js';
 import { renderExplorer } from './explorer.js';
+import { renderAutoOntology } from './auto_ontology.js';
 import { renderRegistry } from './registry.js';
 import { renderPlayground } from './playground.js';
 import { renderCoverage } from './coverage.js';
@@ -13,6 +14,7 @@ import { renderDashboard } from './dashboard.js';
 // Two groups: the proof of concept itself, then the benchmark lab. The fourth entry marks where a group starts.
 const SECTIONS = [
   ['explorer', 'Ontology Explorer', renderExplorer],
+  ['auto', 'Auto Ontology', renderAutoOntology],
   ['workflow', 'Workflow', renderWorkflow],
   ['troubleshooting', 'Troubleshooting', renderTroubleshooting],
   ['sandbox', 'Test Chat', renderSandbox],
